@@ -9,13 +9,30 @@ relief slots cut along and across a bend line, so the part can be bent by hand.
 
 ## Commands
 
-- **Wave Bend** (Sheet Metal panel). Select one or more bend faces and set:
+- **Wave Bend** (Sheet Metal panel). Select one or more bend faces, pick a
+  pattern, and set its parameters. For **Slots**:
   - slot shape (obround or rectangle, plus a corner radius for rectangles)
   - slot length
   - bridge
   - end margin
   - overrun past the bend zone
   - which flange stays stationary
+
+  The other patterns are thin slits that alternate sides of the bend line, leaving
+  straps between neighbouring slits that twist to form the bend (the
+  Industrial Origami approach, US 7,152,449, now expired):
+  - **Smile (trapezoid)**: a flat middle with angled legs (leg angle)
+  - **Smile (arc)**: circular arcs
+  - **Offset slits**: straight, overlapping slits
+
+  Slit parameters are slit length, overlap, end margin, kerf (slit width), jog
+  (distance across the bend line between alternating slits), amplitude, and an
+  optional relief hole at each slit end. The default kerf is 1 T, since most
+  shops want a slot at least as wide as the stock; up to 1.5 T is allowed. The
+  default overlap gives straps of 1.5 T, and OK stays disabled unless the
+  straps are 0.5 to 4 T wide. The dialog shows each bend's strap width and
+  angle. `tools/preview_patterns.py` draws all patterns flat in
+  `docs/patterns.svg`.
 
   The dialog measures each bend's thickness, inside radius, angle and length,
   and reads the K factor and relief sizes from the sheet metal rule. It shows

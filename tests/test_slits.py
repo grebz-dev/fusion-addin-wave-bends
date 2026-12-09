@@ -51,8 +51,9 @@ class RecommendedTest(unittest.TestCase):
         b = bend()
         p = core.recommended_params(b, pattern=core.PATTERN_SMILE_TRAPEZOID)
         lim = core.slit_limits(b, p)
-        self.assertAlmostEqual(lim['kerf'].max, 0.3 * b.thickness)
+        self.assertAlmostEqual(lim['kerf'].max, H.MAX_KERF_T * b.thickness)
         self.assertAlmostEqual(lim['jog'].max, 1.0 * b.thickness)
+        self.assertAlmostEqual(p.kerf, H.DEFAULT_KERF_T * b.thickness)
         self.assertLessEqual(math.degrees(core.strap_angle(p)), 26.0)
 
 
@@ -93,7 +94,7 @@ class GeometryTest(unittest.TestCase):
     def test_relief_circles(self):
         b = bend()
         p = core.recommended_params(b, pattern=core.PATTERN_OFFSET_SLITS)
-        p.relief_diameter = 0.8 * b.thickness
+        p.relief_diameter = 1.6 * b.thickness
         prims = core.layout_cuts(b, p)[0]
         self.assertEqual(sum(1 for x in prims if x[0] == 'circle'), 2)
 
@@ -108,14 +109,14 @@ class ValidationTest(unittest.TestCase):
     def test_kerf_too_wide(self):
         b = bend()
         p = core.recommended_params(b, pattern=core.PATTERN_SMILE_ARC)
-        p.kerf = 0.5 * b.thickness
+        p.kerf = 2.0 * b.thickness
         self.assertIn('kerf', [i.field for i in core.validate(b, p)])
 
     def test_offset_slits_need_jog_above_kerf(self):
         b = bend()
         p = core.recommended_params(b, pattern=core.PATTERN_OFFSET_SLITS)
-        p.jog = 0.3 * b.thickness   # strap = jog - kerf < 0.5 T
-        self.assertIn('overlap', [i.field for i in core.validate(b, p)])
+        p.jog = p.kerf + 0.3 * b.thickness   # strap = jog - kerf < 0.5 T
+        self.assertIn('jog', [i.field for i in core.validate(b, p)])
 
     def test_short_flange_limits_amplitude(self):
         b = bend(flange_depth_a=2 * MM)

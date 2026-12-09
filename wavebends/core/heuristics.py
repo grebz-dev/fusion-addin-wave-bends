@@ -34,19 +34,23 @@ EPS = 1e-6
 # noted: kerf <= 0.3 T; jog (transverse distance between alternating slits)
 # <= 1.0 T, preferably ~0.3 T; strap width 0.5..4 T, preferably 0.7..2.5 T;
 # strap angle <= 26 degrees to the bend line preferred.
+# The patent's kerf assumes very narrow (e.g. fine laser) cuts. Real laser,
+# punch and waterjet shops usually want a slot at least as wide as the stock,
+# so the default kerf is 1 T and up to 1.5 T is allowed.
 MIN_KERF_ABS = 0.005          # cm (0.05 mm): narrowest cut worth modelling
-MAX_KERF_T = 0.3
+MAX_KERF_T = 1.5
 MAX_JOG_T = 1.0
 MIN_STRAP_T = 0.5
 MAX_STRAP_T = 4.0
 MIN_LEG_ANGLE_DEG = 10.0
 MAX_LEG_ANGLE_DEG = 45.0
+MIN_AMPLITUDE_T = 0.25
 MAX_AMPLITUDE_T = 4.0
-MAX_RELIEF_T = 1.0
+MAX_RELIEF_T = 2.0
 
-DEFAULT_KERF_T = 0.2
+DEFAULT_KERF_T = 1.0
 DEFAULT_JOG_T = 0.3
-DEFAULT_OFFSET_JOG_T = 0.9    # straight offset slits: the strap is jog - kerf
+DEFAULT_OFFSET_STRAP_T = 1.0  # straight offset slits: jog = kerf + strap
 DEFAULT_AMPLITUDE_T = 1.0
 DEFAULT_LEG_ANGLE_DEG = 25.0
 DEFAULT_SLIT_LENGTH_T = 10.0

@@ -284,7 +284,7 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
         'corner_radius': 'Corner radius of rectangular slots.',
         'overlap': 'How far neighbouring slits overlap along the bend line. More overlap '
                    'gives narrower straps.',
-        'kerf': 'Width of each slit (at most 0.3 T).',
+        'kerf': 'Width of each slit. Most shops want at least 1 T; up to 1.5 T allowed.',
         'jog': 'Distance across the bend line between alternating slits (at most 1 T, '
                'about 0.3 T preferred).',
         'amplitude': 'How far each smile\'s ends diverge from its centre.',

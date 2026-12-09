@@ -251,7 +251,11 @@ def slit_limits(bend: BendInfo, p: WaveBendParams) -> dict:
     t = bend.thickness
     tc = _bend_centre(bend)
     kerf = Range(H.MIN_KERF_ABS, H.MAX_KERF_T * t)
-    jog = Range(p.kerf, H.MAX_JOG_T * t)
+    if p.pattern == PATTERN_OFFSET_SLITS:
+        # Straight slits: the strap is the gap between them, jog - kerf.
+        jog = Range(p.kerf + H.MIN_STRAP_T * t, p.kerf + H.MAX_STRAP_T * t)
+    else:
+        jog = Range(0.0, H.MAX_JOG_T * t)
 
     # Slit ends must stay inside the flanges, leaving one T of material.
     reach = H.MAX_AMPLITUDE_T * t
@@ -262,7 +266,7 @@ def slit_limits(bend: BendInfo, p: WaveBendParams) -> dict:
     if p.pattern == PATTERN_OFFSET_SLITS:
         amplitude = Range(0.0, 0.0)
     else:
-        amplitude = Range(p.kerf, reach)
+        amplitude = Range(H.MIN_AMPLITUDE_T * t, reach)
 
     leg_angle = Range(math.radians(H.MIN_LEG_ANGLE_DEG), math.radians(H.MAX_LEG_ANGLE_DEG))
 
@@ -339,7 +343,7 @@ def recommended_slit_params(bend: BendInfo, pattern: str) -> WaveBendParams:
                        kerf=H.DEFAULT_KERF_T * t, leg_angle=math.radians(H.DEFAULT_LEG_ANGLE_DEG))
     p.kerf = _clamp(p.kerf, slit_limits(bend, p)['kerf'])
     if pattern == PATTERN_OFFSET_SLITS:
-        p.jog = H.DEFAULT_OFFSET_JOG_T * t
+        p.jog = p.kerf + H.DEFAULT_OFFSET_STRAP_T * t
         p.overlap = H.DEFAULT_OFFSET_OVERLAP_T * t
     else:
         p.jog = H.DEFAULT_JOG_T * t
