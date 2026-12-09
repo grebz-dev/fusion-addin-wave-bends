@@ -96,7 +96,20 @@ def _selected_faces(inputs):
     return [adsk.fusion.BRepFace.cast(sel.selection(i).entity) for i in range(sel.selectionCount)]
 
 
-def _analyse_all(inputs):
+# Analysis of the current selection. Measured only when the selection or the
+# flip option changes (and when the cut runs), never while a preview is shown:
+# the previewed slots break the bend's tangent edges, so re-measuring then fails.
+_cache = {'geoms': [], 'errors': []}
+
+
+def _analyse_all(inputs, refresh: bool = False):
+    """Measured bends for the current selection, as (geoms, errors)."""
+    if refresh:
+        _cache['geoms'], _cache['errors'] = _measure(inputs)
+    return _cache['geoms'], _cache['errors']
+
+
+def _measure(inputs):
     """Analyse each selected bend. Returns (geoms, errors)."""
     flip = inputs.itemById('flip').value
     geoms, errors, seen = [], [], set()
@@ -167,13 +180,15 @@ def _all_valid(inputs) -> bool:
     return all(not validate(g.info, params) for g in geoms)
 
 
-def _run(inputs) -> list:
+def _run(inputs, group: bool = True) -> list:
     design = adsk.fusion.Design.cast(app.activeProduct)
-    geoms, errors = _analyse_all(inputs)
+    # Preview and execute both start from the un-previewed model, so measure fresh.
+    geoms, errors = _analyse_all(inputs, refresh=True)
     if errors:
         return errors
     refs = [BendRef(g.inner_face) for g in geoms]
-    return apply_to_bends(design, refs, _read_params(inputs), flip=inputs.itemById('flip').value)
+    return apply_to_bends(design, refs, _read_params(inputs), flip=inputs.itemById('flip').value,
+                          group=group)
 
 
 # --------------------------------------------------------------------------- events
@@ -181,6 +196,7 @@ def _run(inputs) -> list:
 def command_created(args: adsk.core.CommandCreatedEventArgs):
     global _defaults_applied, _pending_faces
     _defaults_applied = False
+    _cache['geoms'], _cache['errors'] = [], []
     cmd = args.command
     inputs = cmd.commandInputs
     design = adsk.fusion.Design.cast(app.activeProduct)
@@ -237,7 +253,7 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
 
 def _on_selection_changed(inputs):
     global _defaults_applied
-    geoms, _ = _analyse_all(inputs)
+    geoms, _ = _analyse_all(inputs, refresh=True)
     if not geoms:
         _defaults_applied = False
     elif not _defaults_applied:
@@ -256,7 +272,7 @@ def command_input_changed(args: adsk.core.InputChangedEventArgs):
     inputs = args.inputs
     changed = args.input
     try:
-        if changed.id == 'bends':
+        if changed.id in ('bends', 'flip'):
             _on_selection_changed(inputs)
             return
         if changed.id == 'reset':
@@ -284,9 +300,10 @@ def command_preview(args: adsk.core.CommandEventArgs):
     if not inputs.itemById('preview').value or not _all_valid(inputs):
         return
     try:
-        errors = _run(inputs)
-        # When the preview succeeded, Fusion keeps it as the result on OK.
-        args.isValidResult = not errors
+        # Preview without timeline groups, and let execute redo the work on OK:
+        # cancelling a preview that created groups crashed Fusion 2707.
+        errors = _run(inputs, group=False)
+        args.isValidResult = False
         if errors:
             futil.log('Wave Bend preview: ' + '; '.join(errors))
     except Exception:

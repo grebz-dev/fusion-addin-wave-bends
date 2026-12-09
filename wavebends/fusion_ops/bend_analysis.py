@@ -97,7 +97,9 @@ def body_bend_pairs(body) -> List[Tuple[adsk.fusion.BRepFace, Optional[adsk.fusi
     if hasattr(body, 'getBendFaces'):
         try:
             ok, inner, outer = body.getBendFaces()
-            if ok:
+            # Observed in Fusion 2707: returns ok with no bends on converted
+            # sheet metal bodies, so an empty result also falls back.
+            if ok and len(inner):
                 return list(zip(list(inner), list(outer)))
         except Exception:
             pass
@@ -219,17 +221,6 @@ def analyse(face, flip: bool = False) -> BendGeometry:
     if flip:
         (edge_a, face_a), (edge_b, face_b) = (edge_b, face_b), (edge_a, face_a)
 
-    # Bend angle from the arc edges.
-    arcs = _arc_edges(inner)
-    if arcs:
-        angle = max(a.length for a in arcs) / radius if radius > TOL else 0.0
-    else:
-        n1 = face_a.geometry.normal
-        n2 = face_b.geometry.normal
-        angle = math.pi - n1.angleTo(n2)
-    angle = min(angle, math.pi)
-
-    line: adsk.core.Line3D = edge_a.geometry
     p0 = edge_a.startVertex.geometry
     p1 = edge_a.endVertex.geometry
     along = p0.vectorTo(p1)
@@ -245,6 +236,11 @@ def analyse(face, flip: bool = False) -> BendGeometry:
     proj.scaleBy(to_p.dotProduct(axis))
     radial.subtract(proj)
     radial.normalize()
+
+    # Bend angle: between the radial directions at the two tangent lines. The
+    # side edges are often trimmed (NURBS) curves, so arc lengths are unreliable.
+    angle = min(radial.angleTo(_radial(cyl, edge_b.startVertex.geometry)), math.pi)
+
     across = axis.crossProduct(radial)
     across.normalize()
     # Any interior point of the bend arc lies on the +across side (also at 180 deg,
@@ -273,8 +269,8 @@ def analyse(face, flip: bool = False) -> BendGeometry:
                         normal=normal, info=info)
 
 
-def _other_flange_depth(inner, edge_b, face_b, cyl) -> Optional[float]:
-    p = edge_b.startVertex.geometry
+def _radial(cyl, p) -> adsk.core.Vector3D:
+    """Unit vector from the cylinder axis to point p, perpendicular to the axis."""
     axis = cyl.axis.copy()
     axis.normalize()
     to_p = cyl.origin.vectorTo(p)
@@ -283,6 +279,14 @@ def _other_flange_depth(inner, edge_b, face_b, cyl) -> Optional[float]:
     radial = to_p.copy()
     radial.subtract(proj)
     radial.normalize()
+    return radial
+
+
+def _other_flange_depth(inner, edge_b, face_b, cyl) -> Optional[float]:
+    p = edge_b.startVertex.geometry
+    axis = cyl.axis.copy()
+    axis.normalize()
+    radial = _radial(cyl, p)
     tangent = axis.crossProduct(radial)
     tangent.normalize()
     # Pointing away from the bend: away from the inner face's midpoint.

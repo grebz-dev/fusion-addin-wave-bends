@@ -187,7 +187,7 @@ class BendRef:
 
 
 def apply_to_bends(design: adsk.fusion.Design, refs: Sequence[BendRef], params: WaveBendParams,
-                   flip: bool = False) -> List[str]:
+                   flip: bool = False, group: bool = True) -> List[str]:
     """Apply the wave bend to each bend. Returns error messages (empty = all succeeded)."""
     errors = []
     for i, ref in enumerate(refs, 1):
@@ -197,7 +197,8 @@ def apply_to_bends(design: adsk.fusion.Design, refs: Sequence[BendRef], params: 
             continue
         try:
             geom = ba.analyse(face, flip=flip)
-            apply_wave_bend(geom, params, group_name=f'Wave Bend {i}' if len(refs) > 1 else 'Wave Bend')
+            name = (f'Wave Bend {i}' if len(refs) > 1 else 'Wave Bend') if group else None
+            apply_wave_bend(geom, params, group_name=name)
         except Exception as ex:  # report and continue with the other bends
             errors.append(f'Bend {i}: {ex}')
     return errors
