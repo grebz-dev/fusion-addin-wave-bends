@@ -1,0 +1,309 @@
+"""Wave Bend command: select bends, set slot parameters, cut relief slots."""
+
+import math
+import os
+import traceback
+
+import adsk.core
+import adsk.fusion
+
+from ...lib import fusionAddInUtils as futil
+from ... import config
+from ...core import (SHAPE_OBROUND, SHAPE_RECTANGLE, WaveBendParams, bend_allowance,
+                     compute_limits, merge_limits, recommended_params, slot_count, validate)
+from ...fusion_ops import bend_analysis as ba
+from ...fusion_ops import ui_util
+from ...fusion_ops.wave_cut import BendRef, apply_to_bends
+
+app = adsk.core.Application.get()
+ui = app.userInterface
+
+CMD_ID = f'{config.COMPANY_NAME}_{config.ADDIN_NAME}_waveBend'
+CMD_NAME = 'Wave Bend'
+CMD_DESCRIPTION = ('Cut a row of relief slots along and across sheet metal bends '
+                   'so they can be bent by hand.')
+IS_PROMOTED = False
+
+ICON_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'resources', '')
+
+SHAPE_LABELS = {SHAPE_OBROUND: 'Obround', SHAPE_RECTANGLE: 'Rectangle'}
+LENGTH_INPUTS = ('slot_length', 'bridge', 'end_margin', 'overrun', 'corner_radius')
+
+local_handlers = []
+
+# Faces to preselect the next time the command starts (set by the auto watcher).
+_pending_faces = []
+# Whether recommended values have been applied for the current selection.
+_defaults_applied = False
+
+
+def set_pending_faces(faces):
+    global _pending_faces
+    _pending_faces = list(faces)
+
+
+def start():
+    cmd_def = ui.commandDefinitions.itemById(CMD_ID)
+    if cmd_def is None:
+        cmd_def = ui.commandDefinitions.addButtonDefinition(CMD_ID, CMD_NAME, CMD_DESCRIPTION, ICON_FOLDER)
+    futil.add_handler(cmd_def.commandCreated, command_created)
+
+    panel = ui_util.find_panel(ui)
+    if panel and not panel.controls.itemById(CMD_ID):
+        control = panel.controls.addCommand(cmd_def)
+        control.isPromoted = IS_PROMOTED
+    if config.DEBUG:
+        ui_util.log_panels(ui)
+
+
+def stop():
+    panel = ui_util.find_panel(ui)
+    control = panel.controls.itemById(CMD_ID) if panel else None
+    if control:
+        control.deleteMe()
+    cmd_def = ui.commandDefinitions.itemById(CMD_ID)
+    if cmd_def:
+        cmd_def.deleteMe()
+
+
+# --------------------------------------------------------------------------- helpers
+
+def _units():
+    design = adsk.fusion.Design.cast(app.activeProduct)
+    return design.unitsManager
+
+
+def _fmt(value_cm: float) -> str:
+    um = _units()
+    return um.formatInternalValue(value_cm, um.defaultLengthUnits, True)
+
+
+def _read_params(inputs) -> WaveBendParams:
+    shape_item = inputs.itemById('shape').selectedItem
+    shape = SHAPE_RECTANGLE if shape_item and shape_item.name == SHAPE_LABELS[SHAPE_RECTANGLE] else SHAPE_OBROUND
+    vals = {name: inputs.itemById(name).value for name in LENGTH_INPUTS}
+    return WaveBendParams(shape=shape, **vals)
+
+
+def _write_params(inputs, params: WaveBendParams):
+    for name in LENGTH_INPUTS:
+        inputs.itemById(name).value = getattr(params, name)
+    inputs.itemById('corner_radius').isVisible = params.shape == SHAPE_RECTANGLE
+
+
+def _selected_faces(inputs):
+    sel = inputs.itemById('bends')
+    return [adsk.fusion.BRepFace.cast(sel.selection(i).entity) for i in range(sel.selectionCount)]
+
+
+def _analyse_all(inputs):
+    """Analyse each selected bend. Returns (geoms, errors)."""
+    flip = inputs.itemById('flip').value
+    geoms, errors, seen = [], [], set()
+    for i, face in enumerate(_selected_faces(inputs), 1):
+        try:
+            g = ba.analyse(face, flip=flip)
+        except Exception as ex:
+            errors.append(f'Bend {i}: {ex}')
+            continue
+        key = ba.bend_key(g.inner_face)
+        if key in seen:   # inner and outer face of the same bend both picked
+            continue
+        seen.add(key)
+        geoms.append(g)
+    return geoms, errors
+
+
+def _apply_recommended(inputs, geoms):
+    shape = _read_params(inputs).shape
+    # Start from the most constrained (shortest) bend, then clamp to all bends.
+    base = min(geoms, key=lambda g: g.info.length)
+    params = recommended_params(base.info, shape)
+    merged = merge_limits(compute_limits(g.info, params) for g in geoms)
+    for name in LENGTH_INPUTS:
+        rng = getattr(merged, name)
+        if not rng.empty:
+            setattr(params, name, min(max(getattr(params, name), rng.min), rng.max))
+    _write_params(inputs, params)
+
+
+def _update_info(inputs):
+    info = inputs.itemById('info')
+    geoms, errors = _analyse_all(inputs)
+    if not geoms and not errors:
+        info.formattedText = 'Select one or more sheet metal bends.'
+        return
+    params = _read_params(inputs)
+    lines = []
+    for i, g in enumerate(geoms, 1):
+        b = g.info
+        lines.append(f'<b>Bend {i}</b>: T {_fmt(b.thickness)}, R {_fmt(b.inner_radius)}, '
+                     f'{math.degrees(b.angle):.1f}&deg;, L {_fmt(b.length)}, '
+                     f'BA {_fmt(bend_allowance(b))}, K {b.k_factor:.3g} '
+                     f'&rarr; {slot_count(b, params)} slots')
+    if geoms:
+        merged = merge_limits(compute_limits(g.info, params) for g in geoms)
+        labels = {'slot_length': 'Slot length', 'bridge': 'Bridge', 'end_margin': 'End margin',
+                  'overrun': 'Overrun', 'corner_radius': 'Corner radius'}
+        lines.append('<b>Allowed</b>:')
+        for name, label in labels.items():
+            if name == 'corner_radius' and params.shape != SHAPE_RECTANGLE:
+                continue
+            rng = getattr(merged, name)
+            lines.append(f'&nbsp;&nbsp;{label}: {_fmt(rng.min)} to {_fmt(rng.max)}')
+    for i, g in enumerate(geoms, 1):
+        for issue in validate(g.info, params, fmt=_fmt):
+            lines.append(f'<span style="color:#c00">Bend {i}: {issue.message}</span>')
+    for err in errors:
+        lines.append(f'<span style="color:#c00">{err}</span>')
+    info.formattedText = '<br>'.join(lines)
+
+
+def _all_valid(inputs) -> bool:
+    geoms, errors = _analyse_all(inputs)
+    if errors or not geoms:
+        return False
+    params = _read_params(inputs)
+    return all(not validate(g.info, params) for g in geoms)
+
+
+def _run(inputs) -> list:
+    design = adsk.fusion.Design.cast(app.activeProduct)
+    geoms, errors = _analyse_all(inputs)
+    if errors:
+        return errors
+    refs = [BendRef(g.inner_face) for g in geoms]
+    return apply_to_bends(design, refs, _read_params(inputs), flip=inputs.itemById('flip').value)
+
+
+# --------------------------------------------------------------------------- events
+
+def command_created(args: adsk.core.CommandCreatedEventArgs):
+    global _defaults_applied, _pending_faces
+    _defaults_applied = False
+    cmd = args.command
+    inputs = cmd.commandInputs
+    design = adsk.fusion.Design.cast(app.activeProduct)
+    if design is None:
+        ui.messageBox('Wave Bend needs an active Fusion design.')
+        return
+    units = design.unitsManager.defaultLengthUnits
+    zero = adsk.core.ValueInput.createByReal(0.0)
+
+    sel = inputs.addSelectionInput('bends', 'Bends', 'Select the bend faces to add wave slots to')
+    sel.addSelectionFilter('CylindricalFaces')
+    sel.setSelectionLimits(1, 0)
+
+    inputs.addBoolValueInput('flip', 'Flip stationary side', True, '', False)
+
+    shape = inputs.addDropDownCommandInput('shape', 'Slot shape',
+                                           adsk.core.DropDownStyles.TextListDropDownStyle)
+    shape.listItems.add(SHAPE_LABELS[SHAPE_OBROUND], True)
+    shape.listItems.add(SHAPE_LABELS[SHAPE_RECTANGLE], False)
+
+    inputs.addValueInput('slot_length', 'Slot length', units, zero).tooltip = \
+        'Length of each slot along the bend line.'
+    inputs.addValueInput('bridge', 'Bridge', units, zero).tooltip = \
+        'Material left between neighbouring slots.'
+    inputs.addValueInput('end_margin', 'End margin', units, zero).tooltip = \
+        'Distance from each end of the bend line to the first slot.'
+    inputs.addValueInput('overrun', 'Overrun', units, zero).tooltip = \
+        'How far each slot extends past the bend zone into each flange.'
+    corner = inputs.addValueInput('corner_radius', 'Corner radius', units, zero)
+    corner.isVisible = False
+
+    inputs.addBoolValueInput('reset', 'Use recommended values', False, '', False)
+    inputs.addBoolValueInput('preview', 'Preview', True, '', True)
+    info = inputs.addTextBoxCommandInput('info', '', 'Select one or more sheet metal bends.', 8, True)
+    info.isFullWidth = True
+
+    for face in _pending_faces:
+        try:
+            if face.isValid:
+                sel.addSelection(face)
+        except Exception:
+            futil.log(f'Wave Bend: could not preselect face\n{traceback.format_exc()}')
+    _pending_faces = []
+    if sel.selectionCount:
+        _on_selection_changed(inputs)
+
+    futil.add_handler(cmd.execute, command_execute, local_handlers=local_handlers)
+    futil.add_handler(cmd.inputChanged, command_input_changed, local_handlers=local_handlers)
+    futil.add_handler(cmd.executePreview, command_preview, local_handlers=local_handlers)
+    futil.add_handler(cmd.validateInputs, command_validate_input, local_handlers=local_handlers)
+    futil.add_handler(cmd.preSelect, command_pre_select, local_handlers=local_handlers)
+    futil.add_handler(cmd.destroy, command_destroy, local_handlers=local_handlers)
+
+
+def _on_selection_changed(inputs):
+    global _defaults_applied
+    geoms, _ = _analyse_all(inputs)
+    if not geoms:
+        _defaults_applied = False
+    elif not _defaults_applied:
+        _apply_recommended(inputs, geoms)
+        _defaults_applied = True
+    _update_info(inputs)
+
+
+def command_pre_select(args: adsk.core.SelectionEventArgs):
+    face = adsk.fusion.BRepFace.cast(args.selection.entity)
+    if face is None or not ba.is_bend_face(face):
+        args.isSelectable = False
+
+
+def command_input_changed(args: adsk.core.InputChangedEventArgs):
+    inputs = args.inputs
+    changed = args.input
+    try:
+        if changed.id == 'bends':
+            _on_selection_changed(inputs)
+            return
+        if changed.id == 'reset':
+            geoms, _ = _analyse_all(inputs)
+            if geoms:
+                _apply_recommended(inputs, geoms)
+        if changed.id == 'shape':
+            inputs.itemById('corner_radius').isVisible = \
+                _read_params(inputs).shape == SHAPE_RECTANGLE
+        _update_info(inputs)
+    except Exception:
+        futil.handle_error('Wave Bend inputChanged')
+
+
+def command_validate_input(args: adsk.core.ValidateInputsEventArgs):
+    try:
+        args.areInputsValid = _all_valid(args.inputs)
+    except Exception:
+        args.areInputsValid = False
+        futil.handle_error('Wave Bend validateInputs')
+
+
+def command_preview(args: adsk.core.CommandEventArgs):
+    inputs = args.command.commandInputs
+    if not inputs.itemById('preview').value or not _all_valid(inputs):
+        return
+    try:
+        errors = _run(inputs)
+        # When the preview succeeded, Fusion keeps it as the result on OK.
+        args.isValidResult = not errors
+        if errors:
+            futil.log('Wave Bend preview: ' + '; '.join(errors))
+    except Exception:
+        futil.handle_error('Wave Bend preview')
+
+
+def command_execute(args: adsk.core.CommandEventArgs):
+    inputs = args.command.commandInputs
+    try:
+        errors = _run(inputs)
+        if errors:
+            ui.messageBox('Some wave bends could not be created:\n\n' + '\n'.join(errors),
+                          CMD_NAME)
+    except Exception:
+        futil.handle_error('Wave Bend execute', show_message_box=True)
+
+
+def command_destroy(args: adsk.core.CommandEventArgs):
+    global local_handlers
+    local_handlers = []
