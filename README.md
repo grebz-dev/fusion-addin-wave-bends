@@ -44,6 +44,17 @@ relief slots cut along and across a bend line, so the part can be bent by hand.
   Flange/Bend. While it is checked, finishing a Flange or Bend command that
   creates bends opens Wave Bend with those bends preselected.
 
+- **Re-solve Wave Bends** (button, same panel). *In development on
+  `claude/wave-bend-resolve`, not yet run in Fusion.* After bends or flanges
+  before a wave bend are edited (width, angle, radius, thickness, flange height,
+  or the reference itself), it re-finds each bend, refits the parameters if
+  they no longer fit, and redraws the slots in place. It keeps the same four
+  features, so references downstream survive. The whole re-solve is one undo
+  step. See [docs/RESOLVE_PLAN.md](docs/RESOLVE_PLAN.md).
+- **Auto Re-solve Wave Bends** (checkbox, off by default). Runs Re-solve quietly
+  after a command changes parameters, sheet metal rules or wave bend health. It
+  never runs after Undo/Redo.
+
 The limit factors (multiples of the thickness) are shop heuristics. They are in
 `wavebends/core/heuristics.py`.
 
@@ -63,6 +74,10 @@ Fusion → Utilities → Add-Ins → Scripts and Add-Ins → **+** → choose th
 ```powershell
 python -m unittest discover tests
 ```
+
+The in-Fusion re-solve tests are a script: add `tests/fusion/resolve_harness/`
+in Scripts and Add-Ins and run it on the fixture described in
+[docs/RESOLVE_PLAN.md](docs/RESOLVE_PLAN.md).
 
 `wavebends/core/` is pure Python. `wavebends/fusion_ops/` and
 `wavebends/commands/` are the Fusion adapter and UI.

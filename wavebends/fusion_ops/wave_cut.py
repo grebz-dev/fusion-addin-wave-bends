@@ -3,19 +3,18 @@
 All lengths are cm (Fusion internal units).
 """
 
-import json
-import math
-from dataclasses import asdict
 from typing import List, Optional, Sequence
 
 import adsk.core
 import adsk.fusion
 
-from ..core import WaveBendParams, layout_cuts, validate
+from ..core import WaveBendParams, WaveRecord, layout_cuts, layout_signature, validate
 from . import bend_analysis as ba
+from . import records
 
-ATTR_GROUP = 'grebz_wavebends'
-ATTR_PARAMS = 'params'
+ATTR_GROUP = records.ATTR_GROUP
+ATTR_PARAMS = records.ATTR_PARAMS
+CUT_DEPTH_FACTOR = 1.05   # symmetric cut extent, as a multiple of T
 
 
 class WaveCutError(Exception):
@@ -46,7 +45,26 @@ def _find_flat_face(body, point: adsk.core.Point3D, normal: adsk.core.Vector3D):
     return None
 
 
-def _sketch_cuts(sketch: adsk.fusion.Sketch, geom: ba.BendGeometry, cuts) -> None:
+def clear_sketch(sketch: adsk.fusion.Sketch) -> None:
+    """Delete every curve and point the add-in drew (re-solve redraws from scratch)."""
+    curves = [c for c in sketch.sketchCurves]
+    for c in curves:
+        try:
+            if c.isValid:
+                c.deleteMe()
+        except Exception:
+            pass
+    origin = sketch.originPoint
+    pts = [p for p in sketch.sketchPoints]
+    for p in pts:
+        try:
+            if p.isValid and p != origin:
+                p.deleteMe()
+        except Exception:
+            pass
+
+
+def draw_cuts(sketch: adsk.fusion.Sketch, geom: ba.BendGeometry, cuts) -> None:
     """Draw each cut's outline primitives (from core.layout_cuts) in the sketch."""
     curves = sketch.sketchCurves
     to_sk = sketch.modelToSketchSpace
@@ -69,8 +87,53 @@ def _sketch_cuts(sketch: adsk.fusion.Sketch, geom: ba.BendGeometry, cuts) -> Non
         sketch.isComputeDeferred = False
 
 
+def probe_point(geom: ba.BendGeometry) -> adsk.core.Point3D:
+    """A point on the stationary flange, just outside the bend zone."""
+    info = geom.info
+    back = min(info.thickness, 0.5 * (info.flange_depth_a or info.thickness))
+    return _point(geom, 0.5 * info.length, -back)
+
+
+def find_stationary_face(geom: ba.BendGeometry, comp, extra_bodies=()):
+    """The stationary face, or the planar face now at its place (after an unfold)."""
+    face = geom.stationary_face
+    try:
+        if face is not None and face.isValid:
+            return face
+    except Exception:
+        pass
+    probe = probe_point(geom)
+    bodies = list(extra_bodies)
+    try:
+        if geom.body.isValid:
+            bodies.append(geom.body)
+    except Exception:
+        pass
+    bodies.extend(comp.bRepBodies)
+    for b in bodies:
+        face = _find_flat_face(b, probe, geom.normal)
+        if face:
+            return face
+    return None
+
+
+def cut_profiles(sketch: adsk.fusion.Sketch, n_cuts: int) -> adsk.core.ObjectCollection:
+    profiles = adsk.core.ObjectCollection.create()
+    for prof in sketch.profiles:
+        profiles.add(prof)
+    # Relief circles overlapping a slit add extra profiles, so expect at least one per cut.
+    if profiles.count < n_cuts:
+        raise WaveCutError(f'Expected {n_cuts} cut profiles, got {profiles.count}.')
+    return profiles
+
+
+def cut_depth(thickness: float) -> adsk.core.ValueInput:
+    return adsk.core.ValueInput.createByReal(CUT_DEPTH_FACTOR * thickness)
+
+
 def apply_wave_bend(geom: ba.BendGeometry, params: WaveBendParams,
-                    group_name: Optional[str] = 'Wave Bend') -> List[adsk.fusion.Feature]:
+                    group_name: Optional[str] = 'Wave Bend',
+                    flip: bool = False) -> List[adsk.fusion.Feature]:
     """Cut a wave bend into one bend. Returns the features created."""
     issues = validate(geom.info, params)
     if issues:
@@ -78,6 +141,10 @@ def apply_wave_bend(geom: ba.BendGeometry, params: WaveBendParams,
     cuts = layout_cuts(geom.info, params)
     if not cuts:
         raise WaveCutError('No cuts fit on this bend.')
+    # Measure what identifies this bend before the unfold changes its faces.
+    record = WaveRecord(records.new_wave_id(), params, flip=flip,
+                        fingerprint=ba.fingerprint(geom),
+                        signature=layout_signature(geom.info, params, ba.frame(geom)))
 
     body = geom.body
     comp: adsk.fusion.Component = body.parentComponent
@@ -97,42 +164,26 @@ def apply_wave_bend(geom: ba.BendGeometry, params: WaveBendParams,
 
     # 2. Sketch on the (unmoved) stationary face.
     info = geom.info
-    probe_back = min(info.thickness, 0.5 * (info.flange_depth_a or info.thickness))
-    probe = _point(geom, 0.5 * info.length, -probe_back)
-    face = geom.stationary_face if geom.stationary_face.isValid else None
-    if face is None:
-        bodies = []
-        try:
-            bodies.extend(unfold.bodies)
-        except Exception:
-            pass
-        if body.isValid:
-            bodies.append(body)
-        bodies.extend(comp.bRepBodies)
-        for b in bodies:
-            face = _find_flat_face(b, probe, geom.normal)
-            if face:
-                break
+    try:
+        unfold_bodies = list(unfold.bodies)
+    except Exception:
+        unfold_bodies = []
+    face = find_stationary_face(geom, comp, unfold_bodies)
     if face is None:
         raise WaveCutError('Could not find the stationary face after unfolding.')
     cut_body = face.body
 
     sketch = comp.sketches.addWithoutEdges(face)
     sketch.name = 'Wave Bend Cuts'
-    _sketch_cuts(sketch, geom, cuts)
+    draw_cuts(sketch, geom, cuts)
     created.append(sketch)
 
-    profiles = adsk.core.ObjectCollection.create()
-    for prof in sketch.profiles:
-        profiles.add(prof)
-    # Relief circles overlapping a slit add extra profiles, so expect at least one per cut.
-    if profiles.count < len(cuts):
-        raise WaveCutError(f'Expected {len(cuts)} cut profiles, got {profiles.count}.')
+    profiles = cut_profiles(sketch, len(cuts))
 
     # 3. Cut through the thickness, only in this body.
     ext_input = feats.extrudeFeatures.createInput(
         profiles, adsk.fusion.FeatureOperations.CutFeatureOperation)
-    ext_input.setSymmetricExtent(adsk.core.ValueInput.createByReal(1.05 * info.thickness), False)
+    ext_input.setSymmetricExtent(cut_depth(info.thickness), False)
     ext_input.participantBodies = [cut_body]
     cut = feats.extrudeFeatures.add(ext_input)
     created.append(cut)
@@ -144,8 +195,8 @@ def apply_wave_bend(geom: ba.BendGeometry, params: WaveBendParams,
     refold = feats.refoldFeatures.add(rf_input)
     created.append(refold)
 
-    # 5. Record parameters and group the timeline entries.
-    sketch.attributes.add(ATTR_GROUP, ATTR_PARAMS, json.dumps(asdict(params)))
+    # 5. Record what this wave bend is (for re-solve) and group the timeline entries.
+    records.write_record(unfold, sketch, cut, refold, record)
     if timeline is not None and group_name:
         end_index = timeline.markerPosition - 1
         if end_index > start_index:
@@ -197,7 +248,7 @@ def apply_to_bends(design: adsk.fusion.Design, refs: Sequence[BendRef], params: 
         try:
             geom = ba.analyse(face, flip=flip)
             name = (f'Wave Bend {i}' if len(refs) > 1 else 'Wave Bend') if group else None
-            apply_wave_bend(geom, params, group_name=name)
+            apply_wave_bend(geom, params, group_name=name, flip=flip)
         except Exception as ex:  # report and continue with the other bends
             errors.append(f'Bend {i}: {ex}')
     return errors

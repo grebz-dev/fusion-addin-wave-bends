@@ -178,10 +178,31 @@ def _face_depth(face, origin, direction) -> Optional[float]:
     return best
 
 
-def analyse(face, flip: bool = False) -> BendGeometry:
+def _same_flange(face, target) -> bool:
+    """face is target, or lies in the same plane as target (re-split by an edit)."""
+    if face is None or target is None:
+        return False
+    try:
+        if face == target:
+            return True
+        g1, g2 = face.geometry, target.geometry
+        if not (isinstance(g1, adsk.core.Plane) and isinstance(g2, adsk.core.Plane)):
+            return False
+        if abs(abs(g1.normal.dotProduct(g2.normal)) - 1.0) > 1e-6:
+            return False
+        return abs(g1.origin.vectorTo(g2.origin).dotProduct(g1.normal)) < TOL
+    except Exception:
+        return False
+
+
+def analyse(face, flip: bool = False, stationary_face=None) -> BendGeometry:
     """Measure the bend that face belongs to.
 
     flip chooses which of the two flanges stays stationary during the unfold.
+    stationary_face, if given and adjacent to the bend, overrides flip: the
+    tangent edge bordering that face becomes the stationary side. Re-solve
+    uses this because "flip" is relative to the longer tangent edge, which is
+    ambiguous when both are the same length.
     """
     pair = find_pair(face)
     if pair is None:
@@ -220,6 +241,9 @@ def analyse(face, flip: bool = False) -> BendGeometry:
     (edge_a, face_a), (edge_b, face_b) = tangents[0], tangents[1]
     if flip:
         (edge_a, face_a), (edge_b, face_b) = (edge_b, face_b), (edge_a, face_a)
+    if stationary_face is not None:
+        if _same_flange(face_b, stationary_face) and not _same_flange(face_a, stationary_face):
+            (edge_a, face_a), (edge_b, face_b) = (edge_b, face_b), (edge_a, face_a)
 
     p0 = edge_a.startVertex.geometry
     p1 = edge_a.endVertex.geometry
@@ -294,3 +318,54 @@ def _other_flange_depth(inner, edge_b, face_b, cyl) -> Optional[float]:
     if p.vectorTo(mid).dotProduct(tangent) > 0:
         tangent.scaleBy(-1)
     return _face_depth(face_b, p, tangent)
+
+
+# --------------------------------------------------------------------------- fingerprint
+
+def _vec(v):
+    return (v.x, v.y, v.z)
+
+
+def fingerprint(geom: BendGeometry):
+    """core.BendFingerprint of a measured bend (for finding it again later)."""
+    from ..core import BendFingerprint
+    cyl = geom.inner_face.geometry
+    axis = cyl.axis.copy()
+    axis.normalize()
+    if axis.x < 0 or (abs(axis.x) < 1e-9 and (axis.y < 0 or (abs(axis.y) < 1e-9 and axis.z < 0))):
+        axis.scaleBy(-1)
+    o = cyl.origin
+    d = o.x * axis.x + o.y * axis.y + o.z * axis.z
+    p = (o.x - d * axis.x, o.y - d * axis.y, o.z - d * axis.z)
+    bb = geom.inner_face.boundingBox
+    mid = tuple(0.5 * (a + b) for a, b in zip(_vec(bb.minPoint), _vec(bb.maxPoint)))
+    info = geom.info
+    return BendFingerprint(axis=_vec(axis), axis_point=p, radius=cyl.radius, mid=mid,
+                           length=info.length, angle=info.angle, thickness=info.thickness)
+
+
+def frame(geom: BendGeometry):
+    """(origin, along, across) as plain tuples, for core.layout_signature."""
+    return (_vec(geom.origin), _vec(geom.along), _vec(geom.across))
+
+
+def face_fingerprint(inner_face):
+    """Fingerprint straight from a bend's inner face, without a full analysis.
+
+    Used to score candidate bends while re-finding one; length is the longest
+    straight edge (the bend line), angle and thickness are left at 0.
+    """
+    from ..core import BendFingerprint
+    cyl = inner_face.geometry
+    axis = cyl.axis.copy()
+    axis.normalize()
+    if axis.x < 0 or (abs(axis.x) < 1e-9 and (axis.y < 0 or (abs(axis.y) < 1e-9 and axis.z < 0))):
+        axis.scaleBy(-1)
+    o = cyl.origin
+    d = o.x * axis.x + o.y * axis.y + o.z * axis.z
+    p = (o.x - d * axis.x, o.y - d * axis.y, o.z - d * axis.z)
+    bb = inner_face.boundingBox
+    mid = tuple(0.5 * (a + b) for a, b in zip(_vec(bb.minPoint), _vec(bb.maxPoint)))
+    length = max((e.length for e in _line_edges(inner_face)), default=0.0)
+    return BendFingerprint(axis=_vec(axis), axis_point=p, radius=cyl.radius, mid=mid,
+                           length=length)

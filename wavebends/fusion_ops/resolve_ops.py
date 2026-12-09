@@ -1,0 +1,321 @@
+"""Re-solve wave bends in place after upstream timeline edits.
+
+See docs/RESOLVE_PLAN.md ("Design", section 2) for the step list this follows.
+Everything here keeps the four features (Unfold, Sketch, Cut, Refold) and only
+edits them, so downstream references to the refolded body survive.
+
+Not yet run in Fusion: the calls marked UNVERIFIED log which form worked.
+"""
+
+import hashlib
+import traceback
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+
+import adsk.core
+import adsk.fusion
+
+from ..core import (ACTION_FAIL, ACTION_UNCHANGED, ACTION_UPDATE, decide, layout_cuts,
+                    match_bend)
+from ..lib import fusionAddInUtils as futil
+from . import bend_analysis as ba
+from . import records
+from . import wave_cut
+
+STATUS_UNCHANGED = 'unchanged'
+STATUS_UPDATED = 'updated'
+STATUS_FAILED = 'failed'
+
+
+@dataclass
+class ResolveResult:
+    name: str
+    status: str
+    reason: str = ''
+    changes: List[str] = field(default_factory=list)
+
+    def line(self) -> str:
+        text = f'{self.name}: {self.status}'
+        if self.reason:
+            text += f' ({self.reason})'
+        for c in self.changes:
+            text += f'\n    {c}'
+        return text
+
+
+def _log(msg: str):
+    futil.log(f'Wave Bends: {msg}')
+
+
+def _valid(ent):
+    try:
+        return ent if ent is not None and ent.isValid else None
+    except Exception:
+        return None
+
+
+def _is_healthy(ent) -> bool:
+    try:
+        return ent.healthState == adsk.fusion.FeatureHealthStates.HealthyFeatureHealthState
+    except Exception:
+        return True   # sketches in older builds may lack healthState
+
+
+def is_healthy(wb: records.WaveBendFeatures) -> bool:
+    return all(_is_healthy(f) for f in wb.features)
+
+
+# --------------------------------------------------------------------------- finding the bend
+
+def _bend_from_unfold(wb) -> Optional[adsk.fusion.BRepFace]:
+    """The bend through the unfold's own (resolved) references, if they survived."""
+    try:
+        faces = list(wb.unfold.bendFaces)
+    except Exception:
+        return None
+    for f in faces:
+        f = _valid(f)
+        if f is None:
+            continue
+        pair = ba.find_pair(f)
+        if pair:
+            return pair[0]
+    return None
+
+
+def _bend_by_match(wb, comp) -> Tuple[Optional[adsk.fusion.BRepFace], str]:
+    fp = wb.record.fingerprint
+    if fp is None:
+        return None, 'no stored fingerprint to match against'
+    candidates = []
+    for body in comp.bRepBodies:
+        try:
+            for inner, _ in ba.body_bend_pairs(body):
+                candidates.append(inner)
+        except Exception:
+            continue
+    idx, reason = match_bend(fp, [ba.face_fingerprint(f) for f in candidates])
+    return (candidates[idx] if idx is not None else None), reason
+
+
+def find_bend(wb, comp) -> Tuple[Optional[adsk.fusion.BRepFace], bool, str]:
+    """(inner face, found through references?, how). The marker must be before the unfold."""
+    face = _bend_from_unfold(wb)
+    if face is not None:
+        return face, True, 'unfold references'
+    face, reason = _bend_by_match(wb, comp)
+    return face, False, reason
+
+
+# --------------------------------------------------------------------------- unverified calls
+
+def _set_unfold_bends(unfold, faces) -> None:
+    """UNVERIFIED signature (doc page unavailable). Try the likely forms, log the winner."""
+    attempts = (
+        ('setUnfoldBends(False, faces)', lambda: unfold.setUnfoldBends(False, faces)),
+        ('setUnfoldBends(faces)', lambda: unfold.setUnfoldBends(faces)),
+    )
+    errors = []
+    for label, call in attempts:
+        try:
+            ok = call()
+            if ok is False:
+                errors.append(f'{label} returned False')
+                continue
+            _log(f'unfold re-pointed with {label}')
+            return
+        except Exception as ex:
+            errors.append(f'{label}: {ex}')
+    raise RuntimeError('Could not re-point the unfold: ' + '; '.join(errors))
+
+
+def _set_profiles(cut, profiles) -> None:
+    """UNVERIFIED for several profiles: try the collection, then a list."""
+    try:
+        cut.profile = profiles
+        return
+    except Exception as ex:
+        first = ex
+    try:
+        cut.profile = [profiles.item(i) for i in range(profiles.count)]
+        _log('extrude profiles set as a list (ObjectCollection was refused)')
+    except Exception as ex:
+        raise RuntimeError(f'Could not set cut profiles: {first}; {ex}')
+
+
+# --------------------------------------------------------------------------- re-solve
+
+def _format_change(c) -> str:
+    def mm(v):
+        return f'{v * 10:.3g} mm'
+    if c.field == 'leg_angle':
+        import math
+        return f'{c.field}: {math.degrees(c.old):.1f} -> {math.degrees(c.new):.1f} deg'
+    return f'{c.field}: {mm(c.old)} -> {mm(c.new)}'
+
+
+def resolve_one(design: adsk.fusion.Design, wb: records.WaveBendFeatures,
+                force: bool = False) -> ResolveResult:
+    """Bring one wave bend up to date with the model upstream of it.
+
+    The caller restores the timeline marker (resolve_all does).
+    """
+    name = wb.name
+    comp = wb.unfold.parentComponent
+    healthy = is_healthy(wb)
+
+    # 1. Back to the folded state just before this wave bend.
+    if not wb.unfold.timelineObject.rollTo(True):
+        return ResolveResult(name, STATUS_FAILED, 'could not roll the timeline before the unfold')
+
+    # 2. Which bend is ours now?
+    inner, refs_ok, how = find_bend(wb, comp)
+    if inner is None:
+        return ResolveResult(name, STATUS_FAILED, f'bend not found: {how}')
+
+    # 3. Which side stays put?
+    stationary = _valid(getattr(wb.unfold, 'stationaryFace', None))
+    geom = ba.analyse(inner, flip=wb.record.flip, stationary_face=stationary)
+    if stationary is None or not ba._same_flange(geom.stationary_face, stationary):
+        refs_ok = False
+
+    # 4-5. Refit and decide.
+    decision = decide(wb.record, geom.info, ba.frame(geom), references_ok=refs_ok,
+                      healthy=healthy)
+    changes = [_format_change(c) for c in (decision.refit.changes if decision.refit else [])]
+    if decision.action == ACTION_FAIL:
+        return ResolveResult(name, STATUS_FAILED, decision.reason)
+    if decision.action == ACTION_UNCHANGED and not force:
+        return ResolveResult(name, STATUS_UNCHANGED)
+    reason = decision.reason if decision.action == ACTION_UPDATE else 'forced'
+    if not refs_ok:
+        reason += f'; bend {how}'
+
+    # Everything that identifies the bend must be read before the model moves on.
+    new_fp = ba.fingerprint(geom)
+    cuts = layout_cuts(geom.info, decision.params)
+    thickness = geom.info.thickness
+
+    # 6. Re-point the unfold (the marker is right before it).
+    if not refs_ok:
+        faces = [geom.inner_face] + ([geom.outer_face] if geom.outer_face else [])
+        _set_unfold_bends(wb.unfold, faces)
+        try:
+            wb.unfold.stationaryFace = geom.stationary_face
+        except Exception as ex:
+            raise RuntimeError(f'Could not set the unfold stationary face: {ex}')
+
+    # 7. Redraw the sketch with the model just after it (unfolded, not yet cut).
+    if not wb.sketch.timelineObject.rollTo(False):
+        raise RuntimeError('could not roll the timeline after the sketch')
+    try:
+        unfold_bodies = list(wb.unfold.bodies)
+    except Exception:
+        unfold_bodies = []
+    face = wave_cut.find_stationary_face(geom, comp, unfold_bodies)
+    if face is None:
+        raise RuntimeError('stationary face not found after the unfold')
+    plane = _valid(getattr(wb.sketch, 'referencePlane', None))
+    if plane is None or not ba._same_flange(face, plane):
+        if not wb.sketch.redefine(face):
+            raise RuntimeError('could not move the sketch onto the stationary face')
+        _log(f'{name}: sketch redefined onto the stationary face')
+    wave_cut.clear_sketch(wb.sketch)
+    wave_cut.draw_cuts(wb.sketch, geom, cuts)
+
+    # 8. Point the cut at the new profiles and depth.
+    if not wb.cut.timelineObject.rollTo(True):
+        raise RuntimeError('could not roll the timeline before the cut')
+    profiles = wave_cut.cut_profiles(wb.sketch, len(cuts))
+    _set_profiles(wb.cut, profiles)
+    wb.cut.setSymmetricExtent(wave_cut.cut_depth(thickness), False)
+    try:
+        wb.cut.participantBodies = [face.body]
+    except Exception:
+        pass   # keep whatever it had; a single-body part doesn't need it
+
+    # 9. Remember the new state.
+    wb.record.params = decision.params
+    wb.record.signature = decision.signature
+    wb.record.fingerprint = new_fp
+    records.update_record(wb)
+    return ResolveResult(name, STATUS_UPDATED, reason, changes)
+
+
+def resolve_all(design: adsk.fusion.Design, force: bool = False) -> List[ResolveResult]:
+    """Re-solve every wave bend in timeline order, restoring the marker afterwards."""
+    if design.designType != adsk.fusion.DesignTypes.ParametricDesignType:
+        return []
+    timeline = design.timeline
+    marker = timeline.markerPosition
+    at_end = marker >= timeline.count
+    results = []
+    try:
+        for wb in records.find_wave_bends(design):
+            if at_end is False and wb.timeline_index >= marker:
+                continue   # rolled-back part of the timeline: leave it alone
+            try:
+                results.append(resolve_one(design, wb, force=force))
+            except Exception as ex:
+                _log(f'{wb.name} failed:\n{traceback.format_exc()}')
+                results.append(ResolveResult(wb.name, STATUS_FAILED, str(ex)))
+    finally:
+        try:
+            if at_end:
+                timeline.moveToEnd()
+            else:
+                timeline.markerPosition = marker
+        except Exception:
+            _log(f'could not restore the timeline marker:\n{traceback.format_exc()}')
+    for r in results:
+        _log(r.line())
+    return results
+
+
+# --------------------------------------------------------------------------- change detection
+
+def design_signature(design: adsk.fusion.Design) -> str:
+    """Cheap hash of what can move a wave bend, without rolling the timeline.
+
+    Parameters (expressions and values), sheet metal rules, the timeline
+    length and the health of the wave bend features.
+    """
+    h = hashlib.sha1()
+
+    def add(*parts):
+        h.update(repr(parts).encode('utf-8'))
+
+    try:
+        for p in design.allParameters:
+            add(p.name, p.expression, round(p.value, 9))
+    except Exception:
+        pass
+    try:
+        for comp in design.allComponents:
+            rule = comp.activeSheetMetalRule
+            if rule is None:
+                continue
+            for attr in ('thickness', 'bendRadius', 'reliefWidth', 'reliefDepth',
+                         'reliefRemnant'):
+                try:
+                    add(comp.name, attr, getattr(rule, attr).expression)
+                except Exception:
+                    pass
+            add(comp.name, 'k', getattr(rule, 'kFactor', None))
+    except Exception:
+        pass
+    try:
+        add('timeline', design.timeline.count)
+        for wb in records.find_wave_bends(design):
+            add(wb.record.wave_id, is_healthy(wb))
+    except Exception:
+        pass
+    return h.hexdigest()
+
+
+def has_wave_bends(design: adsk.fusion.Design) -> bool:
+    try:
+        return bool(design.findAttributes(records.ATTR_GROUP, records.ATTR_RECORD)) or \
+            bool(design.findAttributes(records.ATTR_GROUP, records.ATTR_PARAMS))
+    except Exception:
+        return False

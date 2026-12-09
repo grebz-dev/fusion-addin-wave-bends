@@ -1,11 +1,16 @@
 # Commands provided by the add-in. Fusion calls start()/stop() on each.
 from .waveBend import entry as waveBend
 from .autoWave import entry as autoWave
+from .resolveWaves import entry as resolveWaves
+from .autoResolve import entry as autoResolve
 
-# autoWave depends on waveBend's command definition, so start it second.
+# autoWave depends on waveBend's command definition, and autoResolve on
+# resolveWaves', so each starts after the command it uses.
 commands = [
     waveBend,
     autoWave,
+    resolveWaves,
+    autoResolve,
 ]
 
 

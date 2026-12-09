@@ -1,0 +1,11 @@
+{
+	"autodeskProduct":	"Fusion",
+	"type":	"script",
+	"author":	"grebz-dev",
+	"description":	{
+		"":	"Test harness: edit flange/bend parameters, re-solve wave bends, check the slots"
+	},
+	"version":	"",
+	"supportedOS":	"windows|mac",
+	"editEnabled":	true
+}

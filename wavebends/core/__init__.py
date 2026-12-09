@@ -10,3 +10,6 @@ from .rules import (bend_allowance, slot_width, effective_corner_radius, bend_is
 from .layout import layout_slots, slot_outline, layout_cuts
 from .slits import (slit_limits, slit_fields, strap_width, strap_angle, slit_count,
                     layout_centerlines)
+from .resolve import (BendFingerprint, WaveRecord, Refit, Decision, match_bend, match_score,
+                      refit_params, layout_signature, params_from_dict, decide,
+                      ACTION_UNCHANGED, ACTION_UPDATE, ACTION_FAIL)

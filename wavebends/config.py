@@ -17,3 +17,7 @@ AUTO_WAVE_DEFAULT = False
 # Exact native command IDs to watch for Auto Wave Bend, in addition to any ID
 # containing "flange" or "bend". Fill in from the DEBUG log if needed.
 AUTO_WAVE_COMMAND_IDS = []
+
+# Auto Re-solve: re-solve wave bends after edits upstream of them. Off by
+# default until validated in Fusion (see docs/RESOLVE_PLAN.md).
+AUTO_RESOLVE_DEFAULT = False

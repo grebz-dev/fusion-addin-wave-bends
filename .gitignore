@@ -1,2 +1,3 @@
 *.pyc
 wavebends/settings.json
+tests/fusion/resolve_harness/last_run.txt
