@@ -298,9 +298,12 @@ def command_execute(args: adsk.core.CommandEventArgs):
     try:
         errors = _run(inputs)
         if errors:
-            ui.messageBox('Some wave bends could not be created:\n\n' + '\n'.join(errors),
-                          CMD_NAME)
+            # Abort the whole command so no half-unfolded bend is left behind.
+            msg = 'Wave bend could not be created:\n' + '\n'.join(errors)
+            args.executeFailed = True
+            args.executeFailedMessage = msg
     except Exception:
+        args.executeFailed = True
         futil.handle_error('Wave Bend execute', show_message_box=True)
 
 

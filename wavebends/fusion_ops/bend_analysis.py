@@ -247,7 +247,9 @@ def analyse(face, flip: bool = False) -> BendGeometry:
     radial.normalize()
     across = axis.crossProduct(radial)
     across.normalize()
-    q = edge_b.startVertex.geometry
+    # Any interior point of the bend arc lies on the +across side (also at 180 deg,
+    # where the far tangent edge would be ambiguous).
+    q = inner.pointOnFace
     if p0.vectorTo(q).dotProduct(across) < 0:
         across.scaleBy(-1)
 
