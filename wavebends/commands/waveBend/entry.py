@@ -10,7 +10,10 @@ import adsk.fusion
 from ...lib import fusionAddInUtils as futil
 from ... import config
 from ...core import (SHAPE_OBROUND, SHAPE_RECTANGLE, WaveBendParams, bend_allowance,
-                     compute_limits, merge_limits, recommended_params, slot_count, validate)
+                     compute_limits, merge_limits, recommended_params, slot_count, validate,
+                     PATTERN_SLOTS, PATTERN_SMILE_ARC, PATTERN_SMILE_TRAPEZOID,
+                     PATTERN_OFFSET_SLITS, SLIT_PATTERNS, Range, slit_fields, slit_limits,
+                     strap_width, strap_angle)
 from ...fusion_ops import bend_analysis as ba
 from ...fusion_ops import ui_util
 from ...fusion_ops.wave_cut import BendRef, apply_to_bends
@@ -20,14 +23,35 @@ ui = app.userInterface
 
 CMD_ID = f'{config.COMPANY_NAME}_{config.ADDIN_NAME}_waveBend'
 CMD_NAME = 'Wave Bend'
-CMD_DESCRIPTION = ('Cut a row of relief slots along and across sheet metal bends '
-                   'so they can be bent by hand.')
+CMD_DESCRIPTION = ('Cut relief slots or bend-inducing slits (smiles, offset slits) '
+                   'along sheet metal bends so they can be bent by hand.')
 IS_PROMOTED = False
 
 ICON_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'resources', '')
 
 SHAPE_LABELS = {SHAPE_OBROUND: 'Obround', SHAPE_RECTANGLE: 'Rectangle'}
-LENGTH_INPUTS = ('slot_length', 'bridge', 'end_margin', 'overrun', 'corner_radius')
+PATTERN_LABELS = {
+    PATTERN_SLOTS: 'Slots',
+    PATTERN_SMILE_TRAPEZOID: 'Smile (trapezoid)',
+    PATTERN_SMILE_ARC: 'Smile (arc)',
+    PATTERN_OFFSET_SLITS: 'Offset slits',
+}
+VALUE_INPUTS = ('slot_length', 'bridge', 'end_margin', 'overrun', 'corner_radius',
+                'overlap', 'kerf', 'jog', 'amplitude', 'leg_angle', 'relief_diameter')
+FIELD_LABELS = {
+    'slot_length': 'Cut length', 'bridge': 'Bridge', 'end_margin': 'End margin',
+    'overrun': 'Overrun', 'corner_radius': 'Corner radius', 'overlap': 'Overlap',
+    'kerf': 'Kerf', 'jog': 'Jog', 'amplitude': 'Amplitude', 'leg_angle': 'Leg angle',
+    'relief_diameter': 'End relief',
+}
+
+
+def _fields(params: WaveBendParams):
+    """Value inputs that apply to the current pattern, in dialog order."""
+    if params.pattern in SLIT_PATTERNS:
+        return slit_fields(params.pattern)
+    fields = ('slot_length', 'bridge', 'end_margin', 'overrun')
+    return fields + (('corner_radius',) if params.shape == SHAPE_RECTANGLE else ())
 
 local_handlers = []
 
@@ -78,17 +102,33 @@ def _fmt(value_cm: float) -> str:
     return um.formatInternalValue(value_cm, um.defaultLengthUnits, True)
 
 
+def _selected_key(inputs, item_id, labels, default):
+    item = inputs.itemById(item_id).selectedItem
+    for key, label in labels.items():
+        if item and item.name == label:
+            return key
+    return default
+
+
 def _read_params(inputs) -> WaveBendParams:
-    shape_item = inputs.itemById('shape').selectedItem
-    shape = SHAPE_RECTANGLE if shape_item and shape_item.name == SHAPE_LABELS[SHAPE_RECTANGLE] else SHAPE_OBROUND
-    vals = {name: inputs.itemById(name).value for name in LENGTH_INPUTS}
-    return WaveBendParams(shape=shape, **vals)
+    shape = _selected_key(inputs, 'shape', SHAPE_LABELS, SHAPE_OBROUND)
+    pattern = _selected_key(inputs, 'pattern', PATTERN_LABELS, PATTERN_SLOTS)
+    vals = {name: inputs.itemById(name).value for name in VALUE_INPUTS}
+    return WaveBendParams(shape=shape, pattern=pattern, **vals)
+
+
+def _update_visibility(inputs):
+    params = _read_params(inputs)
+    visible = set(_fields(params))
+    for name in VALUE_INPUTS:
+        inputs.itemById(name).isVisible = name in visible
+    inputs.itemById('shape').isVisible = params.pattern == PATTERN_SLOTS
 
 
 def _write_params(inputs, params: WaveBendParams):
-    for name in LENGTH_INPUTS:
+    for name in VALUE_INPUTS:
         inputs.itemById(name).value = getattr(params, name)
-    inputs.itemById('corner_radius').isVisible = params.shape == SHAPE_RECTANGLE
+    _update_visibility(inputs)
 
 
 def _selected_faces(inputs):
@@ -127,14 +167,23 @@ def _measure(inputs):
     return geoms, errors
 
 
+def _merged_limits(geoms, params) -> dict:
+    """Strictest range of each applicable parameter over all selected bends."""
+    if params.pattern in SLIT_PATTERNS:
+        per_bend = [slit_limits(g.info, params) for g in geoms]
+        return {name: Range(max(lim[name].min for lim in per_bend),
+                            min(lim[name].max for lim in per_bend))
+                for name in slit_fields(params.pattern)}
+    merged = merge_limits(compute_limits(g.info, params) for g in geoms)
+    return {name: getattr(merged, name) for name in _fields(params)}
+
+
 def _apply_recommended(inputs, geoms):
-    shape = _read_params(inputs).shape
+    current = _read_params(inputs)
     # Start from the most constrained (shortest) bend, then clamp to all bends.
     base = min(geoms, key=lambda g: g.info.length)
-    params = recommended_params(base.info, shape)
-    merged = merge_limits(compute_limits(g.info, params) for g in geoms)
-    for name in LENGTH_INPUTS:
-        rng = getattr(merged, name)
+    params = recommended_params(base.info, current.shape, current.pattern)
+    for name, rng in _merged_limits(geoms, params).items():
         if not rng.empty:
             setattr(params, name, min(max(getattr(params, name), rng.min), rng.max))
     _write_params(inputs, params)
@@ -148,22 +197,24 @@ def _update_info(inputs):
         return
     params = _read_params(inputs)
     lines = []
+    slits = params.pattern in SLIT_PATTERNS
     for i, g in enumerate(geoms, 1):
         b = g.info
-        lines.append(f'<b>Bend {i}</b>: T {_fmt(b.thickness)}, R {_fmt(b.inner_radius)}, '
-                     f'{math.degrees(b.angle):.1f}&deg;, L {_fmt(b.length)}, '
-                     f'BA {_fmt(bend_allowance(b))}, K {b.k_factor:.3g} '
-                     f'&rarr; {slot_count(b, params)} slots')
+        line = (f'<b>Bend {i}</b>: T {_fmt(b.thickness)}, R {_fmt(b.inner_radius)}, '
+                f'{math.degrees(b.angle):.1f}&deg;, L {_fmt(b.length)}, '
+                f'BA {_fmt(bend_allowance(b))}, K {b.k_factor:.3g} '
+                f'&rarr; {slot_count(b, params)} {"slits" if slits else "slots"}')
+        if slits:
+            w = strap_width(b, params)
+            if w is not None:
+                line += (f', straps {_fmt(w)} at {math.degrees(strap_angle(params)):.0f}&deg;'
+                         f' (aim for 0.7&ndash;2.5 T, &le;26&deg;)')
+        lines.append(line)
     if geoms:
-        merged = merge_limits(compute_limits(g.info, params) for g in geoms)
-        labels = {'slot_length': 'Slot length', 'bridge': 'Bridge', 'end_margin': 'End margin',
-                  'overrun': 'Overrun', 'corner_radius': 'Corner radius'}
         lines.append('<b>Allowed</b>:')
-        for name, label in labels.items():
-            if name == 'corner_radius' and params.shape != SHAPE_RECTANGLE:
-                continue
-            rng = getattr(merged, name)
-            lines.append(f'&nbsp;&nbsp;{label}: {_fmt(rng.min)} to {_fmt(rng.max)}')
+        for name, rng in _merged_limits(geoms, params).items():
+            show = (lambda v: f'{math.degrees(v):.1f}&deg;') if name == 'leg_angle' else _fmt
+            lines.append(f'&nbsp;&nbsp;{FIELD_LABELS[name]}: {show(rng.min)} to {show(rng.max)}')
     for i, g in enumerate(geoms, 1):
         for issue in validate(g.info, params, fmt=_fmt):
             lines.append(f'<span style="color:#c00">Bend {i}: {issue.message}</span>')
@@ -212,21 +263,43 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
 
     inputs.addBoolValueInput('flip', 'Flip stationary side', True, '', False)
 
+    pattern = inputs.addDropDownCommandInput('pattern', 'Pattern',
+                                             adsk.core.DropDownStyles.TextListDropDownStyle)
+    for key, label in PATTERN_LABELS.items():
+        pattern.listItems.add(label, key == PATTERN_SLOTS)
+    pattern.tooltip = ('Slots: wide relief slots across the bend zone. Smiles and offset '
+                       'slits: thin slits alternating sides of the bend line, leaving '
+                       'straps that twist to form the bend.')
+
     shape = inputs.addDropDownCommandInput('shape', 'Slot shape',
                                            adsk.core.DropDownStyles.TextListDropDownStyle)
     shape.listItems.add(SHAPE_LABELS[SHAPE_OBROUND], True)
     shape.listItems.add(SHAPE_LABELS[SHAPE_RECTANGLE], False)
 
-    inputs.addValueInput('slot_length', 'Slot length', units, zero).tooltip = \
-        'Length of each slot along the bend line.'
-    inputs.addValueInput('bridge', 'Bridge', units, zero).tooltip = \
-        'Material left between neighbouring slots.'
-    inputs.addValueInput('end_margin', 'End margin', units, zero).tooltip = \
-        'Distance from each end of the bend line to the first slot.'
-    inputs.addValueInput('overrun', 'Overrun', units, zero).tooltip = \
-        'How far each slot extends past the bend zone into each flange.'
-    corner = inputs.addValueInput('corner_radius', 'Corner radius', units, zero)
-    corner.isVisible = False
+    tips = {
+        'slot_length': 'Length of each slot or slit along the bend line.',
+        'bridge': 'Material left between neighbouring slots.',
+        'end_margin': 'Distance from each end of the bend line to the first cut.',
+        'overrun': 'How far each slot extends past the bend zone into each flange.',
+        'corner_radius': 'Corner radius of rectangular slots.',
+        'overlap': 'How far neighbouring slits overlap along the bend line. More overlap '
+                   'gives narrower straps.',
+        'kerf': 'Width of each slit (at most 0.3 T).',
+        'jog': 'Distance across the bend line between alternating slits (at most 1 T, '
+               'about 0.3 T preferred).',
+        'amplitude': 'How far each smile\'s ends diverge from its centre.',
+        'leg_angle': 'Angle of trapezoid legs, and so of the straps, to the bend line '
+                     '(26 deg or less preferred).',
+        'relief_diameter': 'Stress-relief hole at each slit end (0 for none).',
+    }
+    for name in VALUE_INPUTS:
+        if name == 'leg_angle':
+            vi = inputs.addValueInput(name, FIELD_LABELS[name], 'deg',
+                                      adsk.core.ValueInput.createByString('25 deg'))
+        else:
+            vi = inputs.addValueInput(name, FIELD_LABELS[name], units, zero)
+        vi.tooltip = tips[name]
+    _update_visibility(inputs)
 
     inputs.addBoolValueInput('reset', 'Use recommended values', False, '', False)
     inputs.addBoolValueInput('preview', 'Preview', True, '', True)
@@ -275,13 +348,12 @@ def command_input_changed(args: adsk.core.InputChangedEventArgs):
         if changed.id in ('bends', 'flip'):
             _on_selection_changed(inputs)
             return
-        if changed.id == 'reset':
+        if changed.id in ('reset', 'pattern'):
             geoms, _ = _analyse_all(inputs)
             if geoms:
                 _apply_recommended(inputs, geoms)
-        if changed.id == 'shape':
-            inputs.itemById('corner_radius').isVisible = \
-                _read_params(inputs).shape == SHAPE_RECTANGLE
+        if changed.id in ('shape', 'pattern'):
+            _update_visibility(inputs)
         _update_info(inputs)
     except Exception:
         futil.handle_error('Wave Bend inputChanged')

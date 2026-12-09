@@ -10,6 +10,16 @@ SHAPE_OBROUND = 'obround'
 SHAPE_RECTANGLE = 'rectangle'
 SHAPES = (SHAPE_OBROUND, SHAPE_RECTANGLE)
 
+# Patterns. "slots" are wide relief slots across the bend zone. The others are
+# thin slits that alternate sides of the bend line and leave oblique (or, for
+# offset slits, parallel) straps that twist to form the bend.
+PATTERN_SLOTS = 'slots'
+PATTERN_SMILE_ARC = 'smile_arc'
+PATTERN_SMILE_TRAPEZOID = 'smile_trapezoid'
+PATTERN_OFFSET_SLITS = 'offset_slits'
+PATTERNS = (PATTERN_SLOTS, PATTERN_SMILE_ARC, PATTERN_SMILE_TRAPEZOID, PATTERN_OFFSET_SLITS)
+SLIT_PATTERNS = (PATTERN_SMILE_ARC, PATTERN_SMILE_TRAPEZOID, PATTERN_OFFSET_SLITS)
+
 
 @dataclass
 class BendInfo:
@@ -29,13 +39,25 @@ class BendInfo:
 
 @dataclass
 class WaveBendParams:
-    """User-facing wave bend parameters."""
+    """User-facing wave bend parameters.
+
+    slot_length is the length of each cut along the bend line for every
+    pattern. bridge, overrun, shape and corner_radius apply to slots only;
+    kerf, jog, amplitude, leg_angle, overlap and relief_diameter to slits only.
+    """
     slot_length: float
     bridge: float
     end_margin: float
     overrun: float
     shape: str = SHAPE_OBROUND
     corner_radius: float = 0.0
+    pattern: str = PATTERN_SLOTS
+    kerf: float = 0.0             # slit width
+    jog: float = 0.0              # transverse distance between alternating slits
+    amplitude: float = 0.0        # how far slit ends diverge from the slit's centre
+    leg_angle: float = 0.4363     # trapezoid legs to the bend line (radians, 25 deg)
+    overlap: float = 0.0          # longitudinal overlap of neighbouring slits
+    relief_diameter: float = 0.0  # stress-relief hole at slit ends (0 = none)
 
 
 @dataclass

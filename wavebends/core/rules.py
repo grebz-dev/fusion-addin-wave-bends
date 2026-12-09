@@ -8,8 +8,9 @@ import math
 from typing import Iterable, List
 
 from . import heuristics as H
-from .model import (BendInfo, Issue, Limits, Range, WaveBendParams,
-                    SHAPES, SHAPE_OBROUND, SHAPE_RECTANGLE)
+from . import slits
+from .model import (BendInfo, Issue, Limits, Range, WaveBendParams, PATTERNS, PATTERN_SLOTS,
+                    SHAPES, SHAPE_OBROUND, SHAPE_RECTANGLE, SLIT_PATTERNS)
 
 
 def bend_allowance(bend: BendInfo) -> float:
@@ -92,7 +93,9 @@ def merge_limits(limits: Iterable[Limits]) -> Limits:
 
 
 def slot_count(bend: BendInfo, params: WaveBendParams) -> int:
-    """Number of slots that fit between the end margins."""
+    """Number of cuts that fit between the end margins."""
+    if params.pattern in SLIT_PATTERNS:
+        return slits.slit_count(bend, params)
     available = bend.length - 2.0 * params.end_margin
     pitch = params.slot_length + params.bridge
     if pitch <= H.EPS or available + H.EPS < params.slot_length:
@@ -118,6 +121,11 @@ def validate(bend: BendInfo, params: WaveBendParams, fmt=None) -> List[Issue]:
     issues = bend_issues(bend)
     if issues:
         return issues
+
+    if params.pattern not in PATTERNS:
+        return [Issue('pattern', f'Unknown pattern "{params.pattern}".')]
+    if params.pattern in SLIT_PATTERNS:
+        return slits.validate_slits(bend, params, fmt)
 
     if params.shape not in SHAPES:
         issues.append(Issue('shape', f'Unknown slot shape "{params.shape}".'))
@@ -146,8 +154,13 @@ def _clamp(v: float, rng: Range) -> float:
     return min(max(v, rng.min), rng.max)
 
 
-def recommended_params(bend: BendInfo, shape: str = SHAPE_OBROUND) -> WaveBendParams:
+def recommended_params(bend: BendInfo, shape: str = SHAPE_OBROUND,
+                       pattern: str = PATTERN_SLOTS) -> WaveBendParams:
     """Sensible defaults for a bend, clamped into the valid ranges."""
+    if pattern in SLIT_PATTERNS:
+        p = slits.recommended_slit_params(bend, pattern)
+        p.shape = shape
+        return p
     t = bend.thickness
     p = WaveBendParams(
         slot_length=H.DEFAULT_SLOT_LENGTH_T * t,

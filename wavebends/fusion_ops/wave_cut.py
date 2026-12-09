@@ -11,7 +11,7 @@ from typing import List, Optional, Sequence
 import adsk.core
 import adsk.fusion
 
-from ..core import WaveBendParams, layout_slots, slot_outline, validate
+from ..core import WaveBendParams, layout_cuts, validate
 from . import bend_analysis as ba
 
 ATTR_GROUP = 'grebz_wavebends'
@@ -46,29 +46,25 @@ def _find_flat_face(body, point: adsk.core.Point3D, normal: adsk.core.Vector3D):
     return None
 
 
-def _sketch_slots(sketch: adsk.fusion.Sketch, geom: ba.BendGeometry, slots) -> None:
-    lines = sketch.sketchCurves.sketchLines
-    arcs = sketch.sketchCurves.sketchArcs
+def _sketch_cuts(sketch: adsk.fusion.Sketch, geom: ba.BendGeometry, cuts) -> None:
+    """Draw each cut's outline primitives (from core.layout_cuts) in the sketch."""
+    curves = sketch.sketchCurves
     to_sk = sketch.modelToSketchSpace
 
-    def sp(s, t):
-        return to_sk(_point(geom, s, t))
+    def sp(pt):
+        return to_sk(_point(geom, pt[0], pt[1]))
 
     sketch.isComputeDeferred = True
     try:
-        for slot in slots:
-            for prim in slot_outline(slot):
-                if prim[0] == 'line':
-                    _, a, b = prim
-                    lines.addByTwoPoints(sp(*a), sp(*b))
-                else:
-                    _, c, a, b = prim
-                    # Mid point of the quarter arc, so orientation does not matter.
-                    vx, vy = (a[0] - c[0]) + (b[0] - c[0]), (a[1] - c[1]) + (b[1] - c[1])
-                    norm = math.hypot(vx, vy)
-                    r = math.hypot(a[0] - c[0], a[1] - c[1])
-                    m = (c[0] + r * vx / norm, c[1] + r * vy / norm)
-                    arcs.addByThreePoints(sp(*a), sp(*m), sp(*b))
+        for prims in cuts:
+            for prim in prims:
+                kind = prim[0]
+                if kind == 'line':
+                    curves.sketchLines.addByTwoPoints(sp(prim[1]), sp(prim[2]))
+                elif kind == 'arc':
+                    curves.sketchArcs.addByThreePoints(sp(prim[1]), sp(prim[2]), sp(prim[3]))
+                elif kind == 'circle':
+                    curves.sketchCircles.addByCenterRadius(sp(prim[1]), prim[2])
     finally:
         sketch.isComputeDeferred = False
 
@@ -79,9 +75,9 @@ def apply_wave_bend(geom: ba.BendGeometry, params: WaveBendParams,
     issues = validate(geom.info, params)
     if issues:
         raise WaveCutError('; '.join(i.message for i in issues))
-    layout = layout_slots(geom.info, params)
-    if not layout.slots:
-        raise WaveCutError('No slots fit on this bend.')
+    cuts = layout_cuts(geom.info, params)
+    if not cuts:
+        raise WaveCutError('No cuts fit on this bend.')
 
     body = geom.body
     comp: adsk.fusion.Component = body.parentComponent
@@ -122,15 +118,16 @@ def apply_wave_bend(geom: ba.BendGeometry, params: WaveBendParams,
     cut_body = face.body
 
     sketch = comp.sketches.addWithoutEdges(face)
-    sketch.name = 'Wave Bend Slots'
-    _sketch_slots(sketch, geom, layout.slots)
+    sketch.name = 'Wave Bend Cuts'
+    _sketch_cuts(sketch, geom, cuts)
     created.append(sketch)
 
     profiles = adsk.core.ObjectCollection.create()
     for prof in sketch.profiles:
         profiles.add(prof)
-    if profiles.count < len(layout.slots):
-        raise WaveCutError(f'Expected {len(layout.slots)} slot profiles, got {profiles.count}.')
+    # Relief circles overlapping a slit add extra profiles, so expect at least one per cut.
+    if profiles.count < len(cuts):
+        raise WaveCutError(f'Expected {len(cuts)} cut profiles, got {profiles.count}.')
 
     # 3. Cut through the thickness, only in this body.
     ext_input = feats.extrudeFeatures.createInput(

@@ -11,6 +11,7 @@ from core import (BendInfo, WaveBendParams, SHAPE_OBROUND, SHAPE_RECTANGLE,  # n
                   bend_allowance, compute_limits, merge_limits, recommended_params,
                   slot_count, validate, layout_slots, slot_outline, slot_width)
 from core import heuristics as H  # noqa: E402
+from core.slits import _circle_through as circle_through  # noqa: E402
 
 MM = 0.1  # 1 mm in cm
 
@@ -127,7 +128,7 @@ class LayoutTest(unittest.TestCase):
         prims = slot_outline(lay.slots[0])
         self.assertEqual(sum(1 for p in prims if p[0] == 'arc'), 4)
         # Each primitive ends where the next begins.
-        spans = [p[1:3] if p[0] == 'line' else p[2:4] for p in prims]
+        spans = [(p[1], p[2]) if p[0] == 'line' else (p[1], p[3]) for p in prims]
         for (_, end), (start, _) in zip(spans, spans[1:] + spans[:1]):
             self.assertAlmostEqual(end[0], start[0])
             self.assertAlmostEqual(end[1], start[1])
@@ -145,9 +146,9 @@ class LayoutTest(unittest.TestCase):
         slot = layout_slots(b, p).slots[0]
         for prim in slot_outline(slot):
             if prim[0] == 'arc':
-                _, c, s, e = prim
-                self.assertAlmostEqual(math.dist(c, s), slot.corner_radius)
-                self.assertAlmostEqual(math.dist(c, e), slot.corner_radius)
+                _, a, m, e = prim
+                _, r = circle_through(a, m, e)
+                self.assertAlmostEqual(r, slot.corner_radius)
 
 
 if __name__ == '__main__':
