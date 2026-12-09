@@ -139,6 +139,8 @@ def apply_wave_bend(geom: ba.BendGeometry, params: WaveBendParams,
     ext_input.participantBodies = [cut_body]
     cut = feats.extrudeFeatures.add(ext_input)
     created.append(cut)
+    # The sketch only drives the cut; keep it out of the way like Fusion does.
+    sketch.isVisible = False
 
     # 4. Refold.
     rf_input = feats.refoldFeatures.createInput(unfold)

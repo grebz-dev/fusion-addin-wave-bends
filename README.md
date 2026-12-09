@@ -3,9 +3,9 @@
 An Autodesk Fusion add-in that adds **wave bends** to sheet metal: a row of
 relief slots cut along and across a bend line, so the part can be bent by hand.
 
-> **Status:** the core math, limits and slot layout are unit-tested. The Fusion
-> side has not yet been run inside Fusion. See "Needs validation in Fusion" in
-> [docs/PLAN.md](docs/PLAN.md).
+> **Status:** the core is unit-tested, and the add-in has been validated in Fusion
+> 2707 (dialog, cut, Auto Wave Bend). See "Validation in Fusion" in
+> [docs/PLAN.md](docs/PLAN.md) for results and known limitations.
 
 ## Commands
 

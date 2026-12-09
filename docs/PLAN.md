@@ -96,16 +96,34 @@ wavebends/
 tests/             unittest for core/
 ```
 
-## Needs validation in Fusion
+## Validation in Fusion (version 2707, December 2026)
 
-1. The sheet metal workspace, tab and panel IDs. These are looked up at runtime
-   by name, with a fallback to the Scripts & Add-ins panel.
-2. The native Flange and Bend command IDs. They are matched by substring. With
-   `DEBUG` on, all command IDs are logged.
-3. The `RefoldFeatures.createInput(unfoldFeature)` signature.
-4. That the stationary face and tangent-edge datum survive the unfold, and that
-   the flat bend zone starts exactly at the tangent edge.
-5. That the preview (the full operation inside `executePreview`) performs
-   acceptably.
-6. That preselecting faces into a custom command started from
-   `commandTerminated` (deferred through a custom event) works.
+Checked on a user sample part and on a test bracket built through the API.
+
+| Item | Result |
+|---|---|
+| Panel IDs | `SheetMetalModifyPanel` exists, and both controls appear there. |
+| Native Flange command ID | `FusionSheetMetalFlangeCommand`, matched by the substring rule. |
+| `RefoldFeatures.createInput(unfold)` | Works as written. |
+| Bend measurement | T, R, θ, L and BA match the hand calculation exactly (2.5 mm steel, 90°). |
+| Unfold → sketch → cut → refold | Healthy on 90° and 45° bends, both flip sides, obround and rectangle, and several bends in one run. |
+| Dialog OK / Cancel | Both work after the fixes below. |
+| Auto Wave Bend | A native Flange opens Wave Bend with the new bends preselected. |
+
+Fixes this required:
+
+- `getBendFaces` returns ok with **no** bends on converted bodies, and on bodies
+  that already have wave slots. The geometric fallback now runs on an empty result too.
+- The side edges of a bend are often trimmed NURBS curves, so the angle is taken
+  from the tangent-line radials instead.
+- The preview's slots break the bend's tangent edges, so measuring during
+  `validateInputs` failed and OK stayed disabled. Bends are now measured on
+  selection and flip changes, and at cut time.
+- Cancelling a preview that created timeline groups crashed Fusion once. The
+  preview no longer groups, and it no longer keeps its result for OK; execute redoes the cut.
+- The slot sketches are hidden after the cut.
+
+Known limitations:
+
+- Existing holes or cutouts near the bend are not detected. A slot can merge with one.
+- Flange depth is a vertex-projection estimate.
