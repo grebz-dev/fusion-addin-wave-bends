@@ -75,6 +75,10 @@ Fusion → Utilities → Add-Ins → Scripts and Add-Ins → **+** → choose th
 python -m unittest discover tests
 ```
 
+Custom features (preview API) are being evaluated on `claude/wave-bend-custom-feature`:
+see [docs/CUSTOM_FEATURE_PLAN.md](docs/CUSTOM_FEATURE_PLAN.md) and the spike add-in in
+`spikes/wavecf/`.
+
 The in-Fusion re-solve tests are a script: add `tests/fusion/resolve_harness/`
 in Scripts and Add-Ins and run it on the fixture described in
 [docs/RESOLVE_PLAN.md](docs/RESOLVE_PLAN.md).

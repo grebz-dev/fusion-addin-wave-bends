@@ -1,0 +1,12 @@
+{
+	"autodeskProduct":	"Fusion",
+	"type":	"addin",
+	"author":	"grebz-dev",
+	"description":	{
+		"":	"SPIKE: wave bend as a Fusion custom feature (preview API). Not for real designs."
+	},
+	"version":	"",
+	"runOnStartup":	false,
+	"supportedOS":	"windows|mac",
+	"editEnabled":	true
+}
