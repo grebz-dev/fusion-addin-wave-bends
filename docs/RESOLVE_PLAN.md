@@ -139,7 +139,9 @@ tests/fusion/resolve_harness.py     Fusion script: edit params, re-solve, assert
 
 Fixture (build it once by hand, then save it as `wavebend-resolve-fixture.f3d`):
 
-- Sheet metal rule driven by user parameters `thk` (e.g. 1.5 mm) and `bend_r` (= `thk`).
+- Sheet metal rule: thickness 1.5 mm, bend radius 1.5 mm. Rule values can't reference user
+  parameters (Fusion rejects `thk` as an expression), so the harness edits the active rule's
+  thickness and bend radius directly when there's no `thk` / `bend_r` user parameter.
 - Base flange: a sketch rectangle `width` × 60 mm, with `width` a user parameter (100 mm).
 - One edge flange on a long edge: height `flange_h` (30 mm), angle `flange_ang` (90 deg).
 - Then run Wave Bend on that bend (slots, defaults). Add a second wave bend with a smile pattern
@@ -181,10 +183,7 @@ The harness writes a pass/fail table to the Text Commands window and to
 3. Load the add-in. Check that Re-solve Wave Bends and Auto Re-solve appear in Sheet Metal → Modify.
 4. **Verify the unknowns** (the Text Commands log shows `Wave Bends:` lines):
    - which `setUnfoldBends` argument form worked (scenario 10 exercises it);
-   - whether `extrude.profile = <ObjectCollection>` is accepted for several profiles,
-     or needs a list (the code tries both);
-   - whether redrawing a sketch with the marker *after* the unfold, but before the
-     extrude, works, or whether the sketch must be edited with the marker right after it.
+   - (answered, see Validation) the extrude profile and sketch redraw questions.
 5. Build the fixture, add `tests/fusion/resolve_harness/` as a script in Scripts and Add-Ins,
    run it, and fix anything that fails. Set `FLANGE_FEATURE_NAME` at the top of the script
    if your edge flange isn't called `Flange1`.
@@ -194,7 +193,40 @@ The harness writes a pass/fail table to the Text Commands window and to
 
 ## Validation
 
-_Not run yet: written without Fusion._
+Fusion 2707.1.23, December 2026. Fixture built through the API as above, with a slot wave bend
+on `Flange1` and a smile (arc) wave bend on a second 20 mm flange. Harness result:
+
+| # | Scenario | Result |
+|---|---|---|
+| 0 | Fixture geometry | pass |
+| 1 | No change | pass (both `unchanged`) |
+| 2 | `width` 100 → 140 mm | pass |
+| 3 | `width` 100 → 40 mm | pass (smile `end_margin` clamped and reported) |
+| 4 | `flange_h` 30 → 8 mm | pass |
+| 5, 6 | `flange_ang` 45 / 135 deg | pass |
+| 7 | bend radius 1.5 → 4 mm (rule) | pass |
+| 8 | thickness 1.5 → 3 mm (rule) | pass (limits rescale; clamps reported) |
+| 9 | Undo after 2 | not scripted (the command ends in a message box); check by hand |
+| 10 | Suppress edge flange | skipped: the API refuses the suppression because the unfold would lose its references; check by hand in the UI |
+
+Each re-solve takes about 1 s per edit for two wave bends. The timeline is fully healthy afterwards.
+
+Fixes this required:
+
+- **Stale B-rep when rolling forward.** Rolling the marker from before one wave bend's unfold
+  straight to before the next one measured a 2.5 mm, 0° fragment of a 100 mm bend. Rolling
+  back from the end is correct, so `resolve_one` (and the harness check) moves to the end first.
+- **`Sketch.referencePlane`** raises for a face-based sketch unless the marker is before the
+  sketch. The plane check now happens there; the redraw still happens just after the sketch.
+- **Cut profiles can't be re-pointed.** Clearing the sketch loses the extrude's profile
+  reference, and Fusion then rejects any new `profile` (`InternalValidationError: curProfile`),
+  for a collection, a list or a single profile. Re-solve now deletes the cut extrude and adds an
+  equivalent one in the same timeline slot (same name, depth and participant body).
+- While the first wave bend re-solves, the second one reports "features were unhealthy" for a
+  moment. It then updates and ends healthy.
+
+Still open: the `setUnfoldBends` argument form (only reached when the unfold's own
+references are lost), and the Auto Re-solve undo behaviour (step 6 of the checklist).
 
 ## Open questions / later
 

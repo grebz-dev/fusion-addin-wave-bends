@@ -129,18 +129,28 @@ def _set_unfold_bends(unfold, faces) -> None:
     raise RuntimeError('Could not re-point the unfold: ' + '; '.join(errors))
 
 
-def _set_profiles(cut, profiles) -> None:
-    """UNVERIFIED for several profiles: try the collection, then a list."""
+def _replace_cut(old_cut, comp, profiles, depth, body):
+    """Delete old_cut and add an equivalent cut extrude in its place.
+
+    The marker must be right before old_cut; the new extrude lands at the same
+    timeline position (between the sketch and the refold).
+    """
+    name = old_cut.name
+    if not old_cut.deleteMe():
+        raise RuntimeError('could not delete the old cut extrude')
+    extrudes = comp.features.extrudeFeatures
+    ext_input = extrudes.createInput(profiles, adsk.fusion.FeatureOperations.CutFeatureOperation)
+    ext_input.setSymmetricExtent(depth, False)
     try:
-        cut.profile = profiles
-        return
-    except Exception as ex:
-        first = ex
+        ext_input.participantBodies = [body]
+    except Exception:
+        pass   # a single-body part doesn't need it
+    cut = extrudes.add(ext_input)
     try:
-        cut.profile = [profiles.item(i) for i in range(profiles.count)]
-        _log('extrude profiles set as a list (ObjectCollection was refused)')
-    except Exception as ex:
-        raise RuntimeError(f'Could not set cut profiles: {first}; {ex}')
+        cut.name = name
+    except Exception:
+        pass
+    return cut
 
 
 # --------------------------------------------------------------------------- re-solve
@@ -154,6 +164,17 @@ def _format_change(c) -> str:
     return f'{c.field}: {mm(c.old)} -> {mm(c.new)}'
 
 
+def _stationary_face_after_unfold(wb, geom, comp):
+    try:
+        unfold_bodies = list(wb.unfold.bodies)
+    except Exception:
+        unfold_bodies = []
+    face = wave_cut.find_stationary_face(geom, comp, unfold_bodies)
+    if face is None:
+        raise RuntimeError('stationary face not found after the unfold')
+    return face
+
+
 def resolve_one(design: adsk.fusion.Design, wb: records.WaveBendFeatures,
                 force: bool = False) -> ResolveResult:
     """Bring one wave bend up to date with the model upstream of it.
@@ -164,7 +185,10 @@ def resolve_one(design: adsk.fusion.Design, wb: records.WaveBendFeatures,
     comp = wb.unfold.parentComponent
     healthy = is_healthy(wb)
 
-    # 1. Back to the folded state just before this wave bend.
+    # 1. Back to the folded state just before this wave bend. Roll back from the
+    # end: rolling *forward* from an earlier wave bend's unfold leaves stale
+    # B-rep (Fusion 2707 measured a 2.5 mm, 0 deg fragment of a 100 mm bend).
+    design.timeline.moveToEnd()
     if not wb.unfold.timelineObject.rollTo(True):
         return ResolveResult(name, STATUS_FAILED, 'could not roll the timeline before the unfold')
 
@@ -205,34 +229,32 @@ def resolve_one(design: adsk.fusion.Design, wb: records.WaveBendFeatures,
         except Exception as ex:
             raise RuntimeError(f'Could not set the unfold stationary face: {ex}')
 
-    # 7. Redraw the sketch with the model just after it (unfolded, not yet cut).
-    if not wb.sketch.timelineObject.rollTo(False):
-        raise RuntimeError('could not roll the timeline after the sketch')
-    try:
-        unfold_bodies = list(wb.unfold.bodies)
-    except Exception:
-        unfold_bodies = []
-    face = wave_cut.find_stationary_face(geom, comp, unfold_bodies)
-    if face is None:
-        raise RuntimeError('stationary face not found after the unfold')
+    # 7. Make sure the sketch sits on the stationary face. Fusion only lets us read
+    # a face-based referencePlane with the marker before the sketch (the model is
+    # unfolded there, not yet cut).
+    if not wb.sketch.timelineObject.rollTo(True):
+        raise RuntimeError('could not roll the timeline before the sketch')
+    face = _stationary_face_after_unfold(wb, geom, comp)
     plane = _valid(getattr(wb.sketch, 'referencePlane', None))
     if plane is None or not ba._same_flange(face, plane):
         if not wb.sketch.redefine(face):
             raise RuntimeError('could not move the sketch onto the stationary face')
         _log(f'{name}: sketch redefined onto the stationary face')
+
+    # Redraw the sketch with the model just after it.
+    if not wb.sketch.timelineObject.rollTo(False):
+        raise RuntimeError('could not roll the timeline after the sketch')
+    face = _stationary_face_after_unfold(wb, geom, comp)
     wave_cut.clear_sketch(wb.sketch)
     wave_cut.draw_cuts(wb.sketch, geom, cuts)
 
-    # 8. Point the cut at the new profiles and depth.
+    # 8. Replace the cut. Clearing the sketch loses the extrude's profile
+    # reference, and Fusion (2707) then refuses any new profile ("curProfile"),
+    # so the extrude is recreated in the same timeline slot.
     if not wb.cut.timelineObject.rollTo(True):
         raise RuntimeError('could not roll the timeline before the cut')
     profiles = wave_cut.cut_profiles(wb.sketch, len(cuts))
-    _set_profiles(wb.cut, profiles)
-    wb.cut.setSymmetricExtent(wave_cut.cut_depth(thickness), False)
-    try:
-        wb.cut.participantBodies = [face.body]
-    except Exception:
-        pass   # keep whatever it had; a single-body part doesn't need it
+    wb.cut = _replace_cut(wb.cut, comp, profiles, wave_cut.cut_depth(thickness), face.body)
 
     # 9. Remember the new state.
     wb.record.params = decision.params

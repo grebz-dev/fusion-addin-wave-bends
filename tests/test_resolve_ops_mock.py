@@ -147,18 +147,20 @@ class ResolveOneTest(unittest.TestCase):
         self.assertEqual(result.status, 'unchanged')
         draw.assert_not_called()
         upd.assert_not_called()
-        wb.cut.setSymmetricExtent.assert_not_called()
+        wb.cut.deleteMe.assert_not_called()
 
     def test_wider_bend_redraws_and_records(self):
         tl = FakeTimeline(10)
         wb = wave(tl, 2, bend_info())
         old_sig = wb.record.signature
+        old_cut = wb.cut
         result, draw, upd, _ = self._run(wb, bend_info(length=140 * MM))
         self.assertEqual(result.status, 'updated', result.reason)
         draw.assert_called_once()
         upd.assert_called_once()
         self.assertNotEqual(wb.record.signature, old_sig)
-        wb.cut.setSymmetricExtent.assert_called_once()
+        old_cut.deleteMe.assert_called_once()           # the cut is recreated
+        self.assertIsNot(wb.cut, old_cut)
         wb.unfold.setUnfoldBends.assert_not_called()   # references were fine
 
     def test_rematched_bend_repoints_unfold(self):

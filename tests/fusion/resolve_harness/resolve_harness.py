@@ -100,6 +100,7 @@ def verify_geometry(design, M):
                 if not resolve_ops._is_healthy(f):
                     problems.append(f'{name}: {f.name} is not healthy '
                                     f'({getattr(f, "errorOrWarningMessage", "")})')
+            timeline.moveToEnd()   # never roll forward between wave bends (stale B-rep)
             wb.unfold.timelineObject.rollTo(True)
             inner, _, how = resolve_ops.find_bend(wb, wb.unfold.parentComponent)
             if inner is None:
@@ -167,8 +168,18 @@ def _expect(results, expected):
     return None
 
 
+# Sheet metal rule values can't reference user parameters, so thk and bend_r
+# fall back to the active rule of the root component.
+RULE_FIELDS = {'thk': 'thickness', 'bend_r': 'bendRadius'}
+
+
 def _set_param(design, name, expr):
     p = design.userParameters.itemByName(name)
+    if p is None and name in RULE_FIELDS:
+        rule = design.rootComponent.activeSheetMetalRule
+        if rule is None:
+            return None
+        p = getattr(rule, RULE_FIELDS[name])
     if p is None:
         return None
     old = p.expression
@@ -245,7 +256,17 @@ def _suppress_scenario(design, M):
     if feat is None:
         return (sid, title, 'skip', f'no feature named "{FLANGE_FEATURE_NAME}"')
     try:
-        feat.isSuppressed = True
+        try:
+            feat.isSuppressed = True
+        except RuntimeError as ex:
+            # Fusion 2707 refuses (and leaves the model alone) when suppressing
+            # would break downstream references, which it does here: the unfold
+            # loses its bend. The UI allows it, so this one is checked by hand.
+            if not feat.isSuppressed:
+                return (sid, title, 'skip',
+                        'API refuses the suppression (' + str(ex).split('/')[0].strip()
+                        + ' would lose references); check by hand in the UI')
+            raise
         adsk.doEvents()
         res = resolve_ops.resolve_all(design)
         suppressed_ok = 'failed' in _statuses(res)
