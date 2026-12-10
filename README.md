@@ -44,6 +44,11 @@ relief slots cut along and across a bend line, so the part can be bent by hand.
   OK stays disabled until every value is in range. Each bend is measured once,
   when it is picked, so more bends can be added while a preview is shown. Each bend is cut as one
   timeline group: Unfold, Sketch, Extrude (cut), Refold.
+- **Edit Wave Bend** (same panel). Pick an existing wave bend from the list; the
+  dialog opens with its settings, and you can change anything, including the
+  pattern and the stationary side. OK redraws it in place: the Unfold, Sketch and
+  Refold are kept and the cut is rebuilt in the same timeline slot, so later
+  features stay attached. One undo step reverts it. There is no preview.
 - **Auto Wave Bend** (checkbox, same panel). Fusion does not allow add-ins to add
   options to native dialogs, so this stands in for an "Add wave bend" checkbox in
   Flange/Bend. While it is checked, finishing a Flange or Bend command that

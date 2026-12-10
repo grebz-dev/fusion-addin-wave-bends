@@ -1,5 +1,6 @@
 # Commands provided by the add-in. Fusion calls start()/stop() on each.
 from .waveBend import entry as waveBend
+from .editWave import entry as editWave
 from .autoWave import entry as autoWave
 from .resolveWaves import entry as resolveWaves
 from .autoResolve import entry as autoResolve
@@ -8,6 +9,7 @@ from .autoResolve import entry as autoResolve
 # resolveWaves', so each starts after the command it uses.
 commands = [
     waveBend,
+    editWave,
     autoWave,
     resolveWaves,
     autoResolve,

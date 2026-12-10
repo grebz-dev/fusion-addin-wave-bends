@@ -110,25 +110,25 @@ def _selected_key(inputs, item_id, labels, default):
     return default
 
 
-def _read_params(inputs) -> WaveBendParams:
+def read_params(inputs) -> WaveBendParams:
     shape = _selected_key(inputs, 'shape', SHAPE_LABELS, SHAPE_OBROUND)
     pattern = _selected_key(inputs, 'pattern', PATTERN_LABELS, PATTERN_SLOTS)
     vals = {name: inputs.itemById(name).value for name in VALUE_INPUTS}
     return WaveBendParams(shape=shape, pattern=pattern, **vals)
 
 
-def _update_visibility(inputs):
-    params = _read_params(inputs)
+def update_visibility(inputs):
+    params = read_params(inputs)
     visible = set(_fields(params))
     for name in VALUE_INPUTS:
         inputs.itemById(name).isVisible = name in visible
     inputs.itemById('shape').isVisible = params.pattern == PATTERN_SLOTS
 
 
-def _write_params(inputs, params: WaveBendParams):
+def write_params(inputs, params: WaveBendParams):
     for name in VALUE_INPUTS:
         inputs.itemById(name).value = getattr(params, name)
-    _update_visibility(inputs)
+    update_visibility(inputs)
 
 
 # Analysis of the current selection. Measured only when the selection or the
@@ -201,39 +201,43 @@ def _measure(inputs):
     return geoms, errors
 
 
-def _merged_limits(geoms, params) -> dict:
-    """Strictest range of each applicable parameter over all selected bends."""
+def merged_limits(infos, params) -> dict:
+    """Strictest range of each applicable parameter over all bends (BendInfo list)."""
     if params.pattern in SLIT_PATTERNS:
-        per_bend = [slit_limits(g.info, params) for g in geoms]
+        per_bend = [slit_limits(b, params) for b in infos]
         return {name: Range(max(lim[name].min for lim in per_bend),
                             min(lim[name].max for lim in per_bend))
                 for name in slit_fields(params.pattern)}
-    merged = merge_limits(compute_limits(g.info, params) for g in geoms)
+    merged = merge_limits(compute_limits(b, params) for b in infos)
     return {name: getattr(merged, name) for name in _fields(params)}
 
 
-def _apply_recommended(inputs, geoms):
-    current = _read_params(inputs)
+def apply_recommended(inputs, infos):
+    current = read_params(inputs)
     # Start from the most constrained (shortest) bend, then clamp to all bends.
-    base = min(geoms, key=lambda g: g.info.length)
-    params = recommended_params(base.info, current.shape, current.pattern)
-    for name, rng in _merged_limits(geoms, params).items():
+    base = min(infos, key=lambda b: b.length)
+    params = recommended_params(base, current.shape, current.pattern)
+    for name, rng in merged_limits(infos, params).items():
         if not rng.empty:
             setattr(params, name, min(max(getattr(params, name), rng.min), rng.max))
-    _write_params(inputs, params)
+    write_params(inputs, params)
 
 
 def _update_info(inputs):
-    info = inputs.itemById('info')
     geoms, errors = _analyse_all(inputs)
-    if not geoms and not errors:
-        info.formattedText = 'Select one or more sheet metal bends.'
+    show_info(inputs, [g.info for g in geoms], errors)
+
+
+def show_info(inputs, infos, errors, empty='Select one or more sheet metal bends.'):
+    """Fill the info box: each bend, the allowed ranges, and every problem."""
+    info = inputs.itemById('info')
+    if not infos and not errors:
+        info.formattedText = empty
         return
-    params = _read_params(inputs)
+    params = read_params(inputs)
     lines = []
     slits = params.pattern in SLIT_PATTERNS
-    for i, g in enumerate(geoms, 1):
-        b = g.info
+    for i, b in enumerate(infos, 1):
         line = (f'<b>Bend {i}</b>: T {_fmt(b.thickness)}, R {_fmt(b.inner_radius)}, '
                 f'{math.degrees(b.angle):.1f}&deg;, L {_fmt(b.length)}, '
                 f'BA {_fmt(bend_allowance(b))}, K {b.k_factor:.3g} '
@@ -244,13 +248,13 @@ def _update_info(inputs):
                 line += (f', straps {_fmt(w)} at {math.degrees(strap_angle(params)):.0f}&deg;'
                          f' (aim for 0.7&ndash;2.5 T, &le;26&deg;)')
         lines.append(line)
-    if geoms:
+    if infos:
         lines.append('<b>Allowed</b>:')
-        for name, rng in _merged_limits(geoms, params).items():
+        for name, rng in merged_limits(infos, params).items():
             show = (lambda v: f'{math.degrees(v):.1f}&deg;') if name == 'leg_angle' else _fmt
             lines.append(f'&nbsp;&nbsp;{FIELD_LABELS[name]}: {show(rng.min)} to {show(rng.max)}')
-    for i, g in enumerate(geoms, 1):
-        for issue in validate(g.info, params, fmt=_fmt):
+    for i, b in enumerate(infos, 1):
+        for issue in validate(b, params, fmt=_fmt):
             lines.append(f'<span style="color:#c00">Bend {i}: {issue.message}</span>')
     for err in errors:
         lines.append(f'<span style="color:#c00">{err}</span>')
@@ -259,10 +263,14 @@ def _update_info(inputs):
 
 def _all_valid(inputs) -> bool:
     geoms, errors = _analyse_all(inputs)
-    if errors or not geoms:
+    return all_valid(inputs, [g.info for g in geoms], errors)
+
+
+def all_valid(inputs, infos, errors) -> bool:
+    if errors or not infos:
         return False
-    params = _read_params(inputs)
-    return all(not validate(g.info, params) for g in geoms)
+    params = read_params(inputs)
+    return all(not validate(b, params) for b in infos)
 
 
 def _run(inputs, group: bool = True) -> list:
@@ -272,7 +280,7 @@ def _run(inputs, group: bool = True) -> list:
     if errors:
         return errors
     refs = [BendRef(g.inner_face) for g in geoms]
-    return apply_to_bends(design, refs, _read_params(inputs), flip=inputs.itemById('flip').value,
+    return apply_to_bends(design, refs, read_params(inputs), flip=inputs.itemById('flip').value,
                           group=group)
 
 
@@ -288,13 +296,33 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     if design is None:
         ui.messageBox('Wave Bend needs an active Fusion design.')
         return
-    units = design.unitsManager.defaultLengthUnits
-    zero = adsk.core.ValueInput.createByReal(0.0)
-
     sel = inputs.addSelectionInput('bends', 'Bends', 'Select the bend faces to add wave slots to')
     sel.addSelectionFilter('CylindricalFaces')
     sel.setSelectionLimits(1, 0)
+    add_param_inputs(inputs, design.unitsManager.defaultLengthUnits)
 
+    for face in _pending_faces:
+        try:
+            if face.isValid:
+                sel.addSelection(face)
+        except Exception:
+            futil.log(f'Wave Bend: could not preselect face\n{traceback.format_exc()}')
+    _pending_faces = []
+    if sel.selectionCount:
+        _on_selection_changed(inputs)
+
+    futil.add_handler(cmd.execute, command_execute, local_handlers=local_handlers)
+    futil.add_handler(cmd.inputChanged, command_input_changed, local_handlers=local_handlers)
+    futil.add_handler(cmd.executePreview, command_preview, local_handlers=local_handlers)
+    futil.add_handler(cmd.validateInputs, command_validate_input, local_handlers=local_handlers)
+    futil.add_handler(cmd.preSelect, command_pre_select, local_handlers=local_handlers)
+    futil.add_handler(cmd.destroy, command_destroy, local_handlers=local_handlers)
+
+
+def add_param_inputs(inputs, units: str, preview: bool = True):
+    """Flip, pattern, shape, every value input, reset, preview and info (shared
+    with Edit Wave Bend)."""
+    zero = adsk.core.ValueInput.createByReal(0.0)
     inputs.addBoolValueInput('flip', 'Flip stationary side', True, '', False)
 
     pattern = inputs.addDropDownCommandInput('pattern', 'Pattern',
@@ -334,29 +362,13 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
         else:
             vi = inputs.addValueInput(name, FIELD_LABELS[name], units, zero)
         vi.tooltip = tips[name]
-    _update_visibility(inputs)
+    update_visibility(inputs)
 
     inputs.addBoolValueInput('reset', 'Use recommended values', False, '', False)
-    inputs.addBoolValueInput('preview', 'Preview', True, '', True)
+    if preview:
+        inputs.addBoolValueInput('preview', 'Preview', True, '', True)
     info = inputs.addTextBoxCommandInput('info', '', 'Select one or more sheet metal bends.', 8, True)
     info.isFullWidth = True
-
-    for face in _pending_faces:
-        try:
-            if face.isValid:
-                sel.addSelection(face)
-        except Exception:
-            futil.log(f'Wave Bend: could not preselect face\n{traceback.format_exc()}')
-    _pending_faces = []
-    if sel.selectionCount:
-        _on_selection_changed(inputs)
-
-    futil.add_handler(cmd.execute, command_execute, local_handlers=local_handlers)
-    futil.add_handler(cmd.inputChanged, command_input_changed, local_handlers=local_handlers)
-    futil.add_handler(cmd.executePreview, command_preview, local_handlers=local_handlers)
-    futil.add_handler(cmd.validateInputs, command_validate_input, local_handlers=local_handlers)
-    futil.add_handler(cmd.preSelect, command_pre_select, local_handlers=local_handlers)
-    futil.add_handler(cmd.destroy, command_destroy, local_handlers=local_handlers)
 
 
 def _on_selection_changed(inputs):
@@ -365,7 +377,7 @@ def _on_selection_changed(inputs):
     if not geoms:
         _defaults_applied = False
     elif not _defaults_applied:
-        _apply_recommended(inputs, geoms)
+        apply_recommended(inputs, [g.info for g in geoms])
         _defaults_applied = True
     _update_info(inputs)
 
@@ -386,9 +398,9 @@ def command_input_changed(args: adsk.core.InputChangedEventArgs):
         if changed.id in ('reset', 'pattern'):
             geoms, _ = _analyse_all(inputs)
             if geoms:
-                _apply_recommended(inputs, geoms)
+                apply_recommended(inputs, [g.info for g in geoms])
         if changed.id in ('shape', 'pattern'):
-            _update_visibility(inputs)
+            update_visibility(inputs)
         _update_info(inputs)
     except Exception:
         futil.handle_error('Wave Bend inputChanged')

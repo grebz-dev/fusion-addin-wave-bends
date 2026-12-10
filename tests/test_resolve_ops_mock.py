@@ -186,6 +186,63 @@ class ResolveOneTest(unittest.TestCase):
         self.assertTrue(result.changes)
 
 
+class EditOneTest(unittest.TestCase):
+    """Edit Wave Bend: new params (and side) through resolve_one, in place."""
+
+    def _edit(self, wb, info, params, flip):
+
+        wb.unfold.stationaryFace = mock.MagicMock(isValid=True)
+        geom = SimpleNamespace(info=info, stationary_face='S', inner_face='I', outer_face='O')
+        with mock.patch.object(resolve_ops, 'find_bend', return_value=('I', True, 'how')), \
+                mock.patch.object(resolve_ops.ba, 'analyse', return_value=geom) as analyse, \
+                mock.patch.object(resolve_ops.ba, '_same_flange', return_value=True), \
+                mock.patch.object(resolve_ops.ba, 'frame',
+                                  return_value=((0, 0, 0), (1, 0, 0), (0, 1, 0))), \
+                mock.patch.object(resolve_ops.ba, 'fingerprint', return_value=None), \
+                mock.patch.object(resolve_ops.wave_cut, 'find_stationary_face',
+                                  return_value=mock.MagicMock()), \
+                mock.patch.object(resolve_ops.wave_cut, 'draw_cuts') as draw, \
+                mock.patch.object(resolve_ops.wave_cut, 'clear_sketch'), \
+                mock.patch.object(resolve_ops.wave_cut, 'cut_profiles',
+                                  return_value=mock.MagicMock(count=1)), \
+                mock.patch.object(resolve_ops.records, 'update_record') as upd:
+            result = resolve_ops.edit_one(design_with(self.tl), wb, params, flip)
+        return result, analyse, draw, upd
+
+    def setUp(self):
+        self.tl = FakeTimeline(10)
+
+    def test_pattern_change_redraws_in_place(self):
+        info = bend_info()
+        wb = wave(self.tl, 2, info)
+        smile = core.recommended_params(info, pattern=core.PATTERN_SMILE_ARC)
+        result, analyse, draw, upd = self._edit(wb, info, smile, flip=False)
+        self.assertEqual(result.status, 'updated', result.reason)
+        self.assertEqual(wb.record.params.pattern, core.PATTERN_SMILE_ARC)
+        draw.assert_called_once()
+        upd.assert_called_once()
+        wb.unfold.setUnfoldBends.assert_not_called()      # same side: unfold untouched
+        self.assertIsNotNone(analyse.call_args.kwargs['stationary_face'])
+        self.assertTrue(self.tl.moved_to_end)             # marker restored
+
+    def test_same_params_are_still_written(self):
+        info = bend_info()
+        wb = wave(self.tl, 2, info)
+        result, _, draw, _ = self._edit(wb, info, wb.record.params, flip=False)
+        self.assertEqual(result.status, 'updated')
+        draw.assert_called_once()
+
+    def test_flip_repoints_the_unfold(self):
+        info = bend_info()
+        wb = wave(self.tl, 2, info)
+        result, analyse, _, _ = self._edit(wb, info, wb.record.params, flip=True)
+        self.assertEqual(result.status, 'updated', result.reason)
+        self.assertIsNone(analyse.call_args.kwargs['stationary_face'])
+        self.assertTrue(analyse.call_args.kwargs['flip'])
+        wb.unfold.setUnfoldBends.assert_called()
+        self.assertTrue(wb.record.flip)
+
+
 
 class SignatureTest(unittest.TestCase):
     """Auto Re-solve fires only when design_signature changes."""

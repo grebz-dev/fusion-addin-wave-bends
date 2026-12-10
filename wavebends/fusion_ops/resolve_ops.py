@@ -7,6 +7,7 @@ edits them, so downstream references to the refolded body survive.
 Not yet run in Fusion: the calls marked UNVERIFIED log which form worked.
 """
 
+import contextlib
 import hashlib
 import traceback
 from dataclasses import dataclass, field
@@ -176,9 +177,11 @@ def _stationary_face_after_unfold(wb, geom, comp):
 
 
 def resolve_one(design: adsk.fusion.Design, wb: records.WaveBendFeatures,
-                force: bool = False) -> ResolveResult:
+                force: bool = False, restation: bool = False) -> ResolveResult:
     """Bring one wave bend up to date with the model upstream of it.
 
+    restation: choose the stationary side from record.flip again instead of
+    keeping the unfold's current stationary face (Edit, after Flip changed).
     The caller restores the timeline marker (resolve_all does).
     """
     name = wb.name
@@ -198,7 +201,7 @@ def resolve_one(design: adsk.fusion.Design, wb: records.WaveBendFeatures,
         return ResolveResult(name, STATUS_FAILED, f'bend not found: {how}')
 
     # 3. Which side stays put?
-    stationary = _valid(getattr(wb.unfold, 'stationaryFace', None))
+    stationary = None if restation else _valid(getattr(wb.unfold, 'stationaryFace', None))
     geom = ba.analyse(inner, flip=wb.record.flip, stationary_face=stationary)
     if stationary is None or not ba._same_flange(geom.stationary_face, stationary):
         refs_ok = False
@@ -264,23 +267,14 @@ def resolve_one(design: adsk.fusion.Design, wb: records.WaveBendFeatures,
     return ResolveResult(name, STATUS_UPDATED, reason, changes)
 
 
-def resolve_all(design: adsk.fusion.Design, force: bool = False) -> List[ResolveResult]:
-    """Re-solve every wave bend in timeline order, restoring the marker afterwards."""
-    if design.designType != adsk.fusion.DesignTypes.ParametricDesignType:
-        return []
+@contextlib.contextmanager
+def keep_marker(design: adsk.fusion.Design):
+    """Restore the timeline marker (or keep it at the end) after the block."""
     timeline = design.timeline
     marker = timeline.markerPosition
     at_end = marker >= timeline.count
-    results = []
     try:
-        for wb in records.find_wave_bends(design):
-            if at_end is False and wb.timeline_index >= marker:
-                continue   # rolled-back part of the timeline: leave it alone
-            try:
-                results.append(resolve_one(design, wb, force=force))
-            except Exception as ex:
-                _log(f'{wb.name} failed:\n{traceback.format_exc()}')
-                results.append(ResolveResult(wb.name, STATUS_FAILED, str(ex)))
+        yield
     finally:
         try:
             if at_end:
@@ -289,9 +283,71 @@ def resolve_all(design: adsk.fusion.Design, force: bool = False) -> List[Resolve
                 timeline.markerPosition = marker
         except Exception:
             _log(f'could not restore the timeline marker:\n{traceback.format_exc()}')
+
+
+def active_wave_bends(design: adsk.fusion.Design) -> List[records.WaveBendFeatures]:
+    """Wave bends before the timeline marker (all of them when it is at the end)."""
+    if design.designType != adsk.fusion.DesignTypes.ParametricDesignType:
+        return []
+    timeline = design.timeline
+    marker = timeline.markerPosition
+    at_end = marker >= timeline.count
+    return [wb for wb in records.find_wave_bends(design)
+            if at_end or wb.timeline_index < marker]
+
+
+def resolve_all(design: adsk.fusion.Design, force: bool = False) -> List[ResolveResult]:
+    """Re-solve every wave bend in timeline order, restoring the marker afterwards."""
+    results = []
+    with keep_marker(design):
+        for wb in active_wave_bends(design):
+            try:
+                results.append(resolve_one(design, wb, force=force))
+            except Exception as ex:
+                _log(f'{wb.name} failed:\n{traceback.format_exc()}')
+                results.append(ResolveResult(wb.name, STATUS_FAILED, str(ex)))
     for r in results:
         _log(r.line())
     return results
+
+
+# --------------------------------------------------------------------------- edit
+
+def measure_for_edit(design: adsk.fusion.Design, wb: records.WaveBendFeatures) -> dict:
+    """The bend as it is just before this wave bend, for both stationary sides.
+
+    Returns {flip: BendInfo or Exception}; record.flip maps to the side the
+    unfold uses now. Rolls the timeline; the caller restores it (keep_marker).
+    """
+    design.timeline.moveToEnd()
+    if not wb.unfold.timelineObject.rollTo(True):
+        raise RuntimeError('could not roll the timeline before the unfold')
+    inner, _, how = find_bend(wb, wb.unfold.parentComponent)
+    if inner is None:
+        raise RuntimeError(f'bend not found: {how}')
+    stationary = _valid(getattr(wb.unfold, 'stationaryFace', None))
+    current = ba.analyse(inner, flip=wb.record.flip, stationary_face=stationary)
+    other = RuntimeError('the other side of this bend could not be measured')
+    for flip in (not wb.record.flip, wb.record.flip):
+        try:
+            g = ba.analyse(inner, flip=flip)
+        except Exception as ex:
+            other = ex
+            continue
+        if not ba._same_flange(g.stationary_face, current.stationary_face):
+            other = g.info
+            break
+    return {wb.record.flip: current.info, (not wb.record.flip): other}
+
+
+def edit_one(design: adsk.fusion.Design, wb: records.WaveBendFeatures,
+             params, flip: bool) -> ResolveResult:
+    """Give an existing wave bend new parameters (and stationary side) in place."""
+    restation = flip != wb.record.flip
+    wb.record.params = params
+    wb.record.flip = flip
+    with keep_marker(design):
+        return resolve_one(design, wb, force=True, restation=restation)
 
 
 # --------------------------------------------------------------------------- change detection
