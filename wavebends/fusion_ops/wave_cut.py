@@ -11,6 +11,8 @@ import adsk.fusion
 from ..core import WaveBendParams, WaveRecord, layout_cuts, layout_signature, validate
 from . import bend_analysis as ba
 from . import records
+from . import picking
+from ..core import picking as cp
 
 ATTR_GROUP = records.ATTR_GROUP
 ATTR_PARAMS = records.ATTR_PARAMS
@@ -237,9 +239,15 @@ class BendRef:
 
 
 def apply_to_bends(design: adsk.fusion.Design, refs: Sequence[BendRef], params: WaveBendParams,
-                   flip: bool = False, group: bool = True) -> List[str]:
-    """Apply the wave bend to each bend. Returns error messages (empty = all succeeded)."""
+                   flip: bool = False, group: bool = True, pattern_label: str = '') -> List[str]:
+    """Apply the wave bend to each bend. Returns error messages (empty = all succeeded).
+
+    Each wave bend's timeline group is named 'Wave Bend N (pattern)', N unique
+    in the design.
+    """
     errors = []
+    numbers = (cp.next_group_numbers(picking.group_names(design), len(refs))
+               if group else [None] * len(refs))
     for i, ref in enumerate(refs, 1):
         face = ref.resolve(design)
         if face is None:
@@ -247,7 +255,8 @@ def apply_to_bends(design: adsk.fusion.Design, refs: Sequence[BendRef], params: 
             continue
         try:
             geom = ba.analyse(face, flip=flip)
-            name = (f'Wave Bend {i}' if len(refs) > 1 else 'Wave Bend') if group else None
+            name = (cp.group_name(numbers[i - 1], pattern_label or params.pattern)
+                    if group else None)
             apply_wave_bend(geom, params, group_name=name, flip=flip)
         except Exception as ex:  # report and continue with the other bends
             errors.append(f'Bend {i}: {ex}')

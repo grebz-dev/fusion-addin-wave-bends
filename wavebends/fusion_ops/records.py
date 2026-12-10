@@ -50,14 +50,42 @@ class WaveBendFeatures:
         return [self.unfold, self.sketch, self.cut, self.refold]
 
     @property
-    def name(self) -> str:
+    def group(self):
+        """The timeline group holding the unfold, or None."""
         try:
-            group = self.unfold.timelineObject.parentGroup
-            if group:
-                return group.name
+            timeline = self.unfold.parentComponent.parentDesign.timeline
         except Exception:
-            pass
-        return f'Wave Bend @{self.timeline_index}'
+            return None
+        return timeline_group(timeline, self.timeline_index)
+
+    @property
+    def name(self) -> str:
+        group = self.group
+        return group.name if group else f'Wave Bend @{self.timeline_index}'
+
+
+def timeline_group(timeline, index: int):
+    """The valid timeline group containing the item at index, or None.
+
+    Not TimelineObject.parentGroup: after the cut is rebuilt (re-solve, edit),
+    Fusion 2707 returns a stale group from it, with another name and no index.
+    """
+    if index < 0:
+        return None
+    try:
+        groups = timeline.timelineGroups
+        count = groups.count
+    except Exception:
+        return None
+    for i in range(count):
+        try:
+            g = groups.item(i)
+            g.index  # stale groups raise here
+            if any(g.item(j).index == index for j in range(g.count)):
+                return g
+        except Exception:
+            continue
+    return None
 
 
 def new_wave_id() -> str:

@@ -280,8 +280,9 @@ def _run(inputs, group: bool = True) -> list:
     if errors:
         return errors
     refs = [BendRef(g.inner_face) for g in geoms]
-    return apply_to_bends(design, refs, read_params(inputs), flip=inputs.itemById('flip').value,
-                          group=group)
+    params = read_params(inputs)
+    return apply_to_bends(design, refs, params, flip=inputs.itemById('flip').value,
+                          group=group, pattern_label=PATTERN_LABELS.get(params.pattern, ''))
 
 
 # --------------------------------------------------------------------------- events
