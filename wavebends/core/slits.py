@@ -246,11 +246,25 @@ def strap_angle(p: WaveBendParams) -> float:
 
 # --------------------------------------------------------------------------- limits
 
+def default_kerf(thickness: float) -> float:
+    """Default slit width for this stock: the cut chart's kerf (interpolated),
+    or DEFAULT_KERF_T * T without a chart."""
+    table = H.KERF_TABLE
+    if not table:
+        return H.DEFAULT_KERF_T * thickness
+    if thickness <= table[0][0]:
+        return table[0][1]
+    for (t0, k0), (t1, k1) in zip(table, table[1:]):
+        if thickness <= t1:
+            return k0 + (k1 - k0) * (thickness - t0) / (t1 - t0)
+    return table[-1][1]
+
+
 def slit_limits(bend: BendInfo, p: WaveBendParams) -> dict:
     """Allowed range of each slit parameter (name -> Range)."""
     t = bend.thickness
     tc = _bend_centre(bend)
-    kerf = Range(H.MIN_KERF_ABS, H.MAX_KERF_T * t)
+    kerf = Range(H.MIN_KERF_ABS, max(H.MAX_KERF_T * t, default_kerf(t)))
     if p.pattern == PATTERN_OFFSET_SLITS:
         # Straight slits: the strap is the gap between them, jog - kerf.
         jog = Range(p.kerf + H.MIN_STRAP_T * t, p.kerf + H.MAX_STRAP_T * t)
@@ -340,7 +354,7 @@ def recommended_slit_params(bend: BendInfo, pattern: str) -> WaveBendParams:
     t = bend.thickness
     p = WaveBendParams(slot_length=H.DEFAULT_SLIT_LENGTH_T * t, bridge=0.0,
                        end_margin=H.DEFAULT_END_MARGIN_T * t, overrun=0.0, pattern=pattern,
-                       kerf=H.DEFAULT_KERF_T * t, leg_angle=math.radians(H.DEFAULT_LEG_ANGLE_DEG))
+                       kerf=default_kerf(t), leg_angle=math.radians(H.DEFAULT_LEG_ANGLE_DEG))
     p.kerf = _clamp(p.kerf, slit_limits(bend, p)['kerf'])
     if pattern == PATTERN_OFFSET_SLITS:
         p.jog = p.kerf + H.DEFAULT_OFFSET_STRAP_T * t

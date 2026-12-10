@@ -27,8 +27,12 @@ relief slots cut along and across a bend line, so the part can be bent by hand.
 
   Slit parameters are slit length, overlap, end margin, kerf (slit width), jog
   (distance across the bend line between alternating slits), amplitude, and an
-  optional relief hole at each slit end. The default kerf is 1 T, since most
-  shops want a slot at least as wide as the stock; up to 1.5 T is allowed. The
+  optional relief hole at each slit end. The default kerf comes from a cut chart
+  by thickness: Hypertherm Powermax45 SYNC, mild steel, 45 A, air (Best Quality),
+  in `KERF_TABLE` in `wavebends/core/heuristics.py`. Swap in your own chart there,
+  or set it to `None` for a kerf of 1 T. Up to 1.5 T, or the chart kerf if wider,
+  is allowed. Each slit is exactly one kerf wide, so cut it as a single pass
+  along its centreline rather than as an outline with kerf compensation. The
   default overlap gives straps of 1.5 T, and OK stays disabled unless the
   straps are 0.5 to 4 T wide. The dialog shows each bend's strap width and
   angle. `tools/preview_patterns.py` draws all patterns flat in
@@ -37,7 +41,8 @@ relief slots cut along and across a bend line, so the part can be bent by hand.
   The dialog measures each bend's thickness, inside radius, angle and length,
   and reads the K factor and relief sizes from the sheet metal rule. It shows
   the bend allowance, the slot count and the allowed range of every parameter.
-  OK stays disabled until every value is in range. Each bend is cut as one
+  OK stays disabled until every value is in range. Each bend is measured once,
+  when it is picked, so more bends can be added while a preview is shown. Each bend is cut as one
   timeline group: Unfold, Sketch, Extrude (cut), Refold.
 - **Auto Wave Bend** (checkbox, same panel). Fusion does not allow add-ins to add
   options to native dialogs, so this stands in for an "Add wave bend" checkbox in
@@ -78,6 +83,11 @@ python -m unittest discover tests
 The in-Fusion re-solve tests are a script: add `tests/fusion/resolve_harness/`
 in Scripts and Add-Ins and run it on the fixture described in
 [docs/RESOLVE_PLAN.md](docs/RESOLVE_PLAN.md).
+
+To try code changes without registering the add-in, run
+`tools/fusion_dev_reload.py` as a Fusion script after each change. It reloads the
+add-in from this folder and keeps its event handlers alive. Don't run the
+registered add-in at the same time.
 
 `wavebends/core/` is pure Python. `wavebends/fusion_ops/` and
 `wavebends/commands/` are the Fusion adapter and UI.

@@ -53,7 +53,7 @@ class RecommendedTest(unittest.TestCase):
         lim = core.slit_limits(b, p)
         self.assertAlmostEqual(lim['kerf'].max, H.MAX_KERF_T * b.thickness)
         self.assertAlmostEqual(lim['jog'].max, 1.0 * b.thickness)
-        self.assertAlmostEqual(p.kerf, H.DEFAULT_KERF_T * b.thickness)
+        self.assertAlmostEqual(p.kerf, slits.default_kerf(b.thickness))
         self.assertLessEqual(math.degrees(core.strap_angle(p)), 26.0)
 
 
@@ -105,6 +105,27 @@ class ValidationTest(unittest.TestCase):
         p = core.recommended_params(b, pattern=core.PATTERN_SMILE_TRAPEZOID)
         p.overlap = 0.49 * p.slot_length
         self.assertIn('overlap', [i.field for i in core.validate(b, p)])
+
+    def test_default_kerf_from_chart(self):
+        # Powermax45 SYNC, mild steel, 45 A: 1.5 mm -> 0.6 mm, 3 mm -> 0.8 mm.
+        self.assertAlmostEqual(slits.default_kerf(1.5 * MM), 0.6 * MM)
+        self.assertAlmostEqual(slits.default_kerf(2.5 * MM), 0.7 * MM)
+        self.assertAlmostEqual(slits.default_kerf(0.2 * MM), 1.1 * MM)   # below the chart
+        self.assertAlmostEqual(slits.default_kerf(40 * MM), 2.2 * MM)    # above the chart
+
+    def test_default_kerf_without_chart(self):
+        saved = H.KERF_TABLE
+        try:
+            H.KERF_TABLE = None
+            self.assertAlmostEqual(slits.default_kerf(2 * MM), H.DEFAULT_KERF_T * 2 * MM)
+        finally:
+            H.KERF_TABLE = saved
+
+    def test_thin_stock_allows_chart_kerf(self):
+        b = bend(thickness=0.5 * MM, inner_radius=0.5 * MM)
+        p = core.recommended_params(b, pattern=core.PATTERN_SMILE_ARC)
+        self.assertAlmostEqual(p.kerf, 1.1 * MM)   # 2.2 T, above MAX_KERF_T
+        self.assertEqual(core.validate(b, p), [])
 
     def test_kerf_too_wide(self):
         b = bend()

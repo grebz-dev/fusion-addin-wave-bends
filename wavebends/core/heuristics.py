@@ -34,11 +34,25 @@ EPS = 1e-6
 # noted: kerf <= 0.3 T; jog (transverse distance between alternating slits)
 # <= 1.0 T, preferably ~0.3 T; strap width 0.5..4 T, preferably 0.7..2.5 T;
 # strap angle <= 26 degrees to the bend line preferred.
-# The patent's kerf assumes very narrow (e.g. fine laser) cuts. Real laser,
-# punch and waterjet shops usually want a slot at least as wide as the stock,
-# so the default kerf is 1 T and up to 1.5 T is allowed.
+# The patent's kerf assumes very narrow (e.g. fine laser) cuts. Plasma kerf is
+# set by the torch, not the stock, so it is not a fixed multiple of T: the
+# default kerf comes from a cut chart (KERF_TABLE below) by thickness.
+# Up to 1.5 T is allowed, or the chart kerf if that is wider (thin gauges).
 MIN_KERF_ABS = 0.005          # cm (0.05 mm): narrowest cut worth modelling
 MAX_KERF_T = 1.5
+
+# Kerf width by material thickness, as (thickness, kerf) pairs in cm, from
+# Hypertherm Powermax45/65/85/105 SYNC Cut Charts Guide 810500MU rev. 4, p. 53:
+# Powermax45 SYNC, mild steel, 45 A, air, standard cartridge, Best Quality.
+# Values in between are interpolated; outside the chart the nearest row is used.
+# Replace with your own process's chart, or set KERF_TABLE = None to use
+# DEFAULT_KERF_T * T instead (e.g. for laser/punch shops wanting slots >= T).
+PM45_SYNC_MILD_STEEL_45A = (
+    (0.05, 0.11), (0.1, 0.08), (0.15, 0.06), (0.2, 0.06), (0.3, 0.08), (0.4, 0.10),
+    (0.6, 0.12), (0.8, 0.13), (1.0, 0.14), (1.2, 0.16), (1.6, 0.16), (2.0, 0.20),
+    (2.5, 0.22),
+)
+KERF_TABLE = PM45_SYNC_MILD_STEEL_45A
 MAX_JOG_T = 1.0
 MIN_STRAP_T = 0.5
 MAX_STRAP_T = 4.0
@@ -48,7 +62,7 @@ MIN_AMPLITUDE_T = 0.25
 MAX_AMPLITUDE_T = 4.0
 MAX_RELIEF_T = 2.0
 
-DEFAULT_KERF_T = 1.0
+DEFAULT_KERF_T = 1.0          # used only when KERF_TABLE is None
 DEFAULT_JOG_T = 0.3
 DEFAULT_OFFSET_STRAP_T = 1.0  # straight offset slits: jog = kerf + strap
 DEFAULT_AMPLITUDE_T = 1.0

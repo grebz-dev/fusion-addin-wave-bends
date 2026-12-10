@@ -131,39 +131,73 @@ def _write_params(inputs, params: WaveBendParams):
     _update_visibility(inputs)
 
 
-def _selected_faces(inputs):
-    sel = inputs.itemById('bends')
-    return [adsk.fusion.BRepFace.cast(sel.selection(i).entity) for i in range(sel.selectionCount)]
-
-
 # Analysis of the current selection. Measured only when the selection or the
 # flip option changes (and when the cut runs), never while a preview is shown:
 # the previewed slots break the bend's tangent edges, so re-measuring then fails.
-_cache = {'geoms': [], 'errors': []}
+_cache = {'geoms': [], 'errors': [], 'picks': {}}
 
 
-def _analyse_all(inputs, refresh: bool = False):
-    """Measured bends for the current selection, as (geoms, errors)."""
-    if refresh:
+def _analyse_all(inputs, refresh: bool = False, fresh: bool = False):
+    """Measured bends for the current selection, as (geoms, errors).
+
+    refresh: re-read the selection. fresh: also re-measure bends already
+    measured (only when no preview is in the model).
+    """
+    if fresh:
+        _cache['picks'] = {}
+    if refresh or fresh:
         _cache['geoms'], _cache['errors'] = _measure(inputs)
     return _cache['geoms'], _cache['errors']
 
 
+def _pick_key(selection) -> tuple:
+    p = selection.point
+    return (round(p.x, 5), round(p.y, 5), round(p.z, 5))
+
+
+def _measure_face(face, flip: bool):
+    """(bend key, {flip: geom or error}) for one picked face, measured both
+    ways so toggling Flip needs no re-measure. Raises if the current side fails."""
+    geoms = {flip: ba.analyse(face, flip=flip)}
+    try:
+        geoms[not flip] = ba.analyse(face, flip=not flip)
+    except Exception as ex:
+        geoms[not flip] = ex
+    return ba.bend_key(geoms[flip].inner_face), geoms
+
+
 def _measure(inputs):
-    """Analyse each selected bend. Returns (geoms, errors)."""
+    """Analyse each selected bend. Returns (geoms, errors).
+
+    Each pick is measured once, when it is added, and remembered by its pick
+    point. Picking a second bend while the first is previewed would otherwise
+    re-measure the first one with the preview's slots in it, which fails.
+    """
     flip = inputs.itemById('flip').value
-    geoms, errors, seen = [], [], set()
-    for i, face in enumerate(_selected_faces(inputs), 1):
-        try:
-            g = ba.analyse(face, flip=flip)
-        except Exception as ex:
-            errors.append(f'Bend {i}: {ex}')
+    sel = inputs.itemById('bends')
+    known = _cache['picks']
+    geoms, errors, seen, keep = [], [], set(), {}
+    for i in range(sel.selectionCount):
+        selection = sel.selection(i)
+        pick = _pick_key(selection)
+        entry = known.get(pick)
+        if entry is None:
+            try:
+                entry = _measure_face(adsk.fusion.BRepFace.cast(selection.entity), flip)
+            except Exception as ex:
+                errors.append(f'Bend {i + 1}: {ex}')
+                continue
+        keep[pick] = entry
+        key, by_flip = entry
+        g = by_flip[flip]
+        if isinstance(g, Exception):
+            errors.append(f'Bend {i + 1}: {g}')
             continue
-        key = ba.bend_key(g.inner_face)
         if key in seen:   # inner and outer face of the same bend both picked
             continue
         seen.add(key)
         geoms.append(g)
+    _cache['picks'] = keep
     return geoms, errors
 
 
@@ -234,7 +268,7 @@ def _all_valid(inputs) -> bool:
 def _run(inputs, group: bool = True) -> list:
     design = adsk.fusion.Design.cast(app.activeProduct)
     # Preview and execute both start from the un-previewed model, so measure fresh.
-    geoms, errors = _analyse_all(inputs, refresh=True)
+    geoms, errors = _analyse_all(inputs, fresh=True)
     if errors:
         return errors
     refs = [BendRef(g.inner_face) for g in geoms]
@@ -247,7 +281,7 @@ def _run(inputs, group: bool = True) -> list:
 def command_created(args: adsk.core.CommandCreatedEventArgs):
     global _defaults_applied, _pending_faces
     _defaults_applied = False
-    _cache['geoms'], _cache['errors'] = [], []
+    _cache['geoms'], _cache['errors'], _cache['picks'] = [], [], {}
     cmd = args.command
     inputs = cmd.commandInputs
     design = adsk.fusion.Design.cast(app.activeProduct)
@@ -284,7 +318,8 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
         'corner_radius': 'Corner radius of rectangular slots.',
         'overlap': 'How far neighbouring slits overlap along the bend line. More overlap '
                    'gives narrower straps.',
-        'kerf': 'Width of each slit. Most shops want at least 1 T; up to 1.5 T allowed.',
+        'kerf': 'Width of each slit, i.e. your cutter\'s kerf. The default comes from the '
+                'cut chart in heuristics.py (Powermax45 SYNC, mild steel, 45 A).',
         'jog': 'Distance across the bend line between alternating slits (at most 1 T, '
                'about 0.3 T preferred).',
         'amplitude': 'How far each smile\'s ends diverge from its centre.',
