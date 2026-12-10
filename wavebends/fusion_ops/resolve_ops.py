@@ -296,11 +296,50 @@ def resolve_all(design: adsk.fusion.Design, force: bool = False) -> List[Resolve
 
 # --------------------------------------------------------------------------- change detection
 
+# Feature settings that move geometry without being parameters, read from
+# feature.definition when present (flange bend position, height datum, flip, ...).
+SETTING_ATTRS = ('bendPositionType', 'heightDatumType', 'isFlipped', 'isMiteredCorners',
+                 'extentType', 'orientation', 'direction', 'definitionType')
+# Read from the feature itself; overrides are objects, so only their presence counts.
+FEATURE_ATTRS = ('isSuppressed', 'bendRadiusOverride', 'bendReliefOverride',
+                 'twoBendCornerOverride', 'threeBendCornerOverride')
+
+
+def _simple(v):
+    return v if isinstance(v, (bool, int, float, str, type(None))) else (v is not None)
+
+
+def feature_settings(entity) -> tuple:
+    """Non-parameter settings of a timeline feature, as a hashable tuple."""
+    out = []
+    for a in FEATURE_ATTRS:
+        try:
+            out.append((a, _simple(getattr(entity, a))))
+        except Exception:
+            pass
+    try:
+        definition = entity.definition
+    except Exception:
+        definition = None
+    if definition is not None:
+        for a in SETTING_ATTRS:
+            try:
+                out.append((a, _simple(getattr(definition, a))))
+            except Exception:
+                pass
+        try:
+            out.append(('edges', definition.edgeDefinitions.count))
+        except Exception:
+            pass
+    return tuple(out)
+
+
 def design_signature(design: adsk.fusion.Design) -> str:
     """Cheap hash of what can move a wave bend, without rolling the timeline.
 
-    Parameters (expressions and values), sheet metal rules, the timeline
-    length and the health of the wave bend features.
+    Parameters (expressions and values), sheet metal rules, non-parameter
+    feature settings (e.g. a flange's bend position), the timeline length and
+    the health of the wave bend features.
     """
     h = hashlib.sha1()
 
@@ -324,6 +363,15 @@ def design_signature(design: adsk.fusion.Design) -> str:
                 except Exception:
                     pass
             add(comp.name, 'k', getattr(rule, 'kFactor', None))
+    except Exception:
+        pass
+    try:
+        timeline = design.timeline
+        for i in range(timeline.count):
+            item = timeline.item(i)
+            entity = item.entity
+            if entity is not None and not item.isGroup:
+                add(i, item.isSuppressed, feature_settings(entity))
     except Exception:
         pass
     try:

@@ -186,5 +186,37 @@ class ResolveOneTest(unittest.TestCase):
         self.assertTrue(result.changes)
 
 
+
+class SignatureTest(unittest.TestCase):
+    """Auto Re-solve fires only when design_signature changes."""
+
+    def _design(self, bend_position):
+        definition = SimpleNamespace(bendPositionType=bend_position, heightDatumType=1,
+                                     isFlipped=False, isMiteredCorners=True, extentType=0,
+                                     edgeDefinitions=SimpleNamespace(count=1))
+        flange = SimpleNamespace(isSuppressed=False, bendRadiusOverride=None,
+                                 definition=definition)
+        item = SimpleNamespace(entity=flange, isGroup=False, isSuppressed=False)
+        timeline = SimpleNamespace(count=1, item=lambda i: item)
+        return SimpleNamespace(allParameters=[], allComponents=[], timeline=timeline,
+                               findAttributes=lambda *a: [])
+
+    def test_bend_position_changes_signature(self):
+        # A flange's bend position is a setting, not a parameter (seen in Fusion 2707).
+        with mock.patch.object(records, 'find_wave_bends', return_value=[]):
+            a = resolve_ops.design_signature(self._design(3))
+            b = resolve_ops.design_signature(self._design(3))
+            c = resolve_ops.design_signature(self._design(4))
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, c)
+
+    def test_feature_settings_reduces_objects_to_presence(self):
+        feat = SimpleNamespace(isSuppressed=False, bendRadiusOverride=object(),
+                               definition=SimpleNamespace(isFlipped=True))
+        settings = dict(resolve_ops.feature_settings(feat))
+        self.assertIs(settings['bendRadiusOverride'], True)
+        self.assertIs(settings['isFlipped'], True)
+
+
 if __name__ == '__main__':
     unittest.main()
