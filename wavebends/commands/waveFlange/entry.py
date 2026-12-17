@@ -71,7 +71,12 @@ local_handlers = []
 # held: Ctrl (Cmd) is down; the preview is hidden so the picked edges, which
 # the previewed flange would consume, can be clicked to remove them.
 _state = {'defaults_applied': False, 'picks': {}, 'cmd': None, 'seq': 0, 'full': False,
-          'timer': None, 'held': False}
+          'timer': None, 'held': False, 'shown': False, 'unconfirmed': set()}
+# shown: a preview may be in the model now (from executePreview until the next
+# one; Fusion only takes it out just before the next executePreview or OK).
+# unconfirmed: pick keys measured while a preview was shown. The previewed
+# flange can have trimmed the picked edge (a corner relief shortens the
+# neighbouring edge), so the next preview, on the clean model, measures them again.
 HOLD_KEYS = ('ControlKeyCode', 'MetaKeyCode')
 _handlers = []          # (event, handler) pairs on application events, removed on stop
 
@@ -137,6 +142,10 @@ def _flange_issues(inputs) -> list:
     return issues
 
 
+def _measure_edge(edge):
+    return (edge.length, flange_ops.rule_values(edge.body), flange_ops.edge_frame(edge))
+
+
 def _measure_picks(inputs):
     """Measure newly picked edges; forget removed ones. Only on selection changes."""
     sel = inputs.itemById('edges')
@@ -147,13 +156,39 @@ def _measure_picks(inputs):
         entry = known.get(key)
         if entry is None:
             try:
-                edge = adsk.fusion.BRepEdge.cast(selection.entity)
-                entry = (edge.length, flange_ops.rule_values(edge.body),
-                         flange_ops.edge_frame(edge))
+                entry = _measure_edge(adsk.fusion.BRepEdge.cast(selection.entity))
             except Exception as ex:
                 entry = ex
+            if _state['shown']:
+                _state['unconfirmed'].add(key)
         keep[key] = entry
     _state['picks'] = keep
+    _state['unconfirmed'] &= set(keep)
+
+
+def _confirm_picks(inputs) -> bool:
+    """Measure unconfirmed picks again; only with no preview in the model.
+    Returns whether any measurement changed."""
+    if not _state['unconfirmed']:
+        return False
+    sel = inputs.itemById('edges')
+    changed = False
+    for i in range(sel.selectionCount):
+        selection = sel.selection(i)
+        key = wave_ui._pick_key(selection)
+        if key not in _state['unconfirmed']:
+            continue
+        try:
+            entry = _measure_edge(adsk.fusion.BRepEdge.cast(selection.entity))
+        except Exception as ex:
+            entry = ex
+        old = _state['picks'].get(key)
+        if isinstance(entry, Exception) or isinstance(old, Exception) or old is None \
+                or abs(entry[0] - old[0]) > 1e-6 or entry[2] != old[2]:
+            changed = True
+        _state['picks'][key] = entry
+    _state['unconfirmed'].clear()
+    return changed
 
 
 def _predict(inputs):
@@ -284,7 +319,8 @@ def _run(inputs, group: bool = True) -> list:
 # --------------------------------------------------------------------------- events
 
 def command_created(args: adsk.core.CommandCreatedEventArgs):
-    _state.update(defaults_applied=False, picks={}, cmd=None, full=False, held=False)
+    _state.update(defaults_applied=False, picks={}, cmd=None, full=False, held=False,
+                  shown=False, unconfirmed=set())
     _cancel_timer()
     cmd = args.command
     inputs = cmd.commandInputs
@@ -409,6 +445,11 @@ def command_input_changed(args: adsk.core.InputChangedEventArgs):
 
 def command_validate_input(args: adsk.core.ValidateInputsEventArgs):
     try:
+        if _state['unconfirmed'] and _flange_ok(args.inputs):
+            # Let the preview run, which measures them on the clean model;
+            # Fusion validates again soon after. (OK re-checks the real bends.)
+            args.areInputsValid = True
+            return
         infos, errors = _predict(args.inputs)
         args.areInputsValid = wave_ui.all_valid(args.inputs, infos, errors)
     except Exception:
@@ -419,9 +460,14 @@ def command_validate_input(args: adsk.core.ValidateInputsEventArgs):
 def command_preview(args: adsk.core.CommandEventArgs):
     """The bare flange; with Preview checked and the inputs settled, the cuts too."""
     inputs = args.command.commandInputs
+    _state['shown'] = False      # Fusion has taken the last preview out
+    if _confirm_picks(inputs):
+        _place_manipulators(inputs)
+        _refresh(inputs)
     if _state['held'] or not _flange_ok(inputs) or not _edges(inputs):
         return
     args.isValidResult = False   # execute redoes the work
+    _state['shown'] = True
     infos, errors = _predict(inputs)
     cut = (inputs.itemById('preview').value and _state['full']
            and wave_ui.all_valid(inputs, infos, errors))
@@ -458,4 +504,5 @@ def command_destroy(args: adsk.core.CommandEventArgs):
     global local_handlers
     local_handlers = []
     _cancel_timer()
-    _state.update(picks={}, cmd=None, full=False, held=False)
+    _state.update(picks={}, cmd=None, full=False, held=False, shown=False,
+                  unconfirmed=set())
