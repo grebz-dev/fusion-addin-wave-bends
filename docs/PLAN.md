@@ -73,9 +73,19 @@ They live as named constants in `core/heuristics.py`. They are not Fusion rules.
   excluded). The listener snapshots the bend geometry before and after. If new
   bends appear, it opens the Wave Bend dialog with them preselected, and the
   user confirms or cancels.
-- Later, if needed: a wrapper "Flange + Wave Bend" command that builds the flange
-  through `createEdgeFlangeInput`. This re-implements the flange dialog, so it is
-  out of scope for v1.
+- **Wave Bend Flange** (Sheet Metal > Create): a wrapper command that builds the
+  flange through `FlangeFeatures.createEdgeFlangeInput` (Preview API) and cuts its
+  bends in the same command. It re-implements a subset of the flange dialog:
+  full-length edges, height, angle, direction and height datum (no width types
+  or rule overrides yet). The wave bend inputs are shared with Wave Bend
+  (`waveBend.entry.add_param_inputs`). Preview starts off; until OK, the bends
+  are predicted (`core/flange.py`) from the rule and the flange settings.
+  Before the flange is built, a point on the sheet next to each edge is kept
+  (`flange_ops.base_point`), and the new bend's stationary side is the flange
+  nearest it (`bend_analysis.flip_toward`): both tangent edges are as long, so
+  `flip` alone is ambiguous. Checked in Fusion 2707 on a 2.5 mm steel plate
+  with two edges flanged: the prediction matched the measured bends, all
+  features healthy.
 
 ## Code layout
 
@@ -92,6 +102,7 @@ wavebends/
     ui_util.py         panel lookup with fallback
   commands/
     waveBend/      the Wave Bend command dialog
+    waveFlange/    Wave Bend Flange (edge flange + wave bend)
     autoWave/      the Auto Wave Bend checkbox and flange watcher
 tests/             unittest for core/
 ```

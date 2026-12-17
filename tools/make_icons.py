@@ -4,10 +4,11 @@ Writes:
   wavebends/AddInIcon.svg                       add-in icon (Scripts and Add-Ins)
   docs/icon.svg                                 the same icon, for the README
   wavebends/commands/<cmd>/resources/*.png      16, 32, 64 px and @2x
-for Wave Bend, Edit Wave Bend and Re-solve Wave Bends.
+for Wave Bend, Wave Bend Flange, Edit Wave Bend and Re-solve Wave Bends.
 
 The icon is a sheet bent 90 degrees, seen isometrically, with three slots
-running across the bend. Edit adds a pencil, Re-solve a circular arrow.
+running across the bend. Flange adds a plus, Edit a pencil, Re-solve a
+circular arrow.
 
 Needs Inkscape on PATH (or at the default install path).
 
@@ -80,6 +81,14 @@ def _pencil() -> str:
   </g>'''
 
 
+def _plus() -> str:
+    # A plus badge, bottom-right: Create.
+    cx, cy, a = 47.0, 47.0, 8.5
+    bars = (f'M {cx - a} {cy} L {cx + a} {cy} M {cx} {cy - a} L {cx} {cy + a}')
+    return f'''<path d="{bars}" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+  <path d="{bars}" stroke="{ACCENT}" stroke-width="4.6" stroke-linecap="round"/>'''
+
+
 def _refresh() -> str:
     # Circular arrow badge, bottom-right.
     cx, cy, r = 47.0, 47.0, 10.0
@@ -103,7 +112,7 @@ def _refresh() -> str:
 
 
 def svg(kind: str) -> str:
-    badge = {'base': '', 'edit': _pencil(), 'resolve': _refresh()}[kind]
+    badge = {'base': '', 'flange': _plus(), 'edit': _pencil(), 'resolve': _refresh()}[kind]
     body = _base(scale_overlay=kind != 'base')
     return f'''<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
@@ -144,6 +153,7 @@ def main():
             f.write(base)
     cmds = os.path.join(ROOT, 'wavebends', 'commands')
     render(base, os.path.join(cmds, 'waveBend', 'resources'))
+    render(svg('flange'), os.path.join(cmds, 'waveFlange', 'resources'))
     render(svg('edit'), os.path.join(cmds, 'editWave', 'resources'))
     render(svg('resolve'), os.path.join(cmds, 'resolveWaves', 'resources'))
     print('icons written')

@@ -320,9 +320,14 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     futil.add_handler(cmd.destroy, command_destroy, local_handlers=local_handlers)
 
 
-def add_param_inputs(inputs, units: str, preview: bool = True):
+def add_param_inputs(inputs, units: str, preview: bool = True, preview_default: bool = True,
+                     empty: str = 'Select one or more sheet metal bends.'):
     """Flip, pattern, shape, every value input, reset, preview and info (shared
-    with Edit Wave Bend)."""
+    with Edit Wave Bend and Wave Bend Flange).
+
+    preview: add the Preview checkbox, checked when preview_default.
+    empty: what the info box says until there is something to show.
+    """
     zero = adsk.core.ValueInput.createByReal(0.0)
     inputs.addBoolValueInput('flip', 'Flip stationary side', True, '', False)
 
@@ -367,8 +372,8 @@ def add_param_inputs(inputs, units: str, preview: bool = True):
 
     inputs.addBoolValueInput('reset', 'Use recommended values', False, '', False)
     if preview:
-        inputs.addBoolValueInput('preview', 'Preview', True, '', True)
-    info = inputs.addTextBoxCommandInput('info', '', 'Select one or more sheet metal bends.', 8, True)
+        inputs.addBoolValueInput('preview', 'Preview', True, '', preview_default)
+    info = inputs.addTextBoxCommandInput('info', '', empty, 8, True)
     info.isFullWidth = True
 
 

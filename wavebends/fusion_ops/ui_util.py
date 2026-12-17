@@ -11,23 +11,29 @@ from ..lib import fusionAddInUtils as futil
 WORKSPACE_ID = 'FusionSolidEnvironment'
 FALLBACK_PANEL_ID = 'SolidScriptsAddinsPanel'
 
+MODIFY = 'modify'
+CREATE = 'create'
 # Tried in order; the first found wins.
-PREFERRED_PANEL_IDS = ('SheetMetalModifyPanel', 'SheetMetalCreatePanel')
+PREFERRED_PANEL_IDS = {
+    MODIFY: ('SheetMetalModifyPanel', 'SheetMetalCreatePanel'),
+    CREATE: ('SheetMetalCreatePanel', 'SheetMetalModifyPanel'),
+}
 
 
-def find_panel(ui: adsk.core.UserInterface):
+def find_panel(ui: adsk.core.UserInterface, kind: str = MODIFY):
+    """The sheet metal panel of that kind (MODIFY or CREATE), else the nearest one."""
     workspace = ui.workspaces.itemById(WORKSPACE_ID)
     if workspace is None:
         return None
     panels = workspace.toolbarPanels
-    for pid in PREFERRED_PANEL_IDS:
+    for pid in PREFERRED_PANEL_IDS[kind]:
         panel = panels.itemById(pid)
         if panel:
             return panel
-    # Any sheet metal "modify" panel, then any sheet metal panel.
+    # Any sheet metal panel of that kind, then any sheet metal panel.
     candidates = [p for p in panels if 'sheetmetal' in p.id.lower()]
     for p in candidates:
-        if 'modify' in p.id.lower():
+        if kind in p.id.lower():
             return p
     if candidates:
         return candidates[0]

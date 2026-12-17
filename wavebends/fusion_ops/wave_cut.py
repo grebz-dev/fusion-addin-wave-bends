@@ -212,7 +212,12 @@ def apply_wave_bend(geom: ba.BendGeometry, params: WaveBendParams,
 class BendRef:
     """A bend remembered across feature creation (tokens + geometry key)."""
 
-    def __init__(self, face: adsk.fusion.BRepFace):
+    def __init__(self, face: adsk.fusion.BRepFace,
+                 stationary_point: Optional[adsk.core.Point3D] = None):
+        # stationary_point: a point on the flange to keep stationary when flip
+        # is off (Wave Bend Flange: the sheet the flange was added to). None:
+        # flip picks the side, relative to the longer tangent edge.
+        self.stationary_point = stationary_point
         pair = ba.find_pair(face)
         if pair is None:
             raise ba.BendAnalysisError('Not a bend face.')
@@ -254,10 +259,13 @@ def apply_to_bends(design: adsk.fusion.Design, refs: Sequence[BendRef], params: 
             errors.append(f'Bend {i}: could not be found after previous cuts.')
             continue
         try:
-            geom = ba.analyse(face, flip=flip)
+            side = flip
+            if ref.stationary_point is not None:
+                side = ba.flip_toward(face, ref.stationary_point) != flip
+            geom = ba.analyse(face, flip=side)
             name = (cp.group_name(numbers[i - 1], pattern_label or params.pattern)
                     if group else None)
-            apply_wave_bend(geom, params, group_name=name, flip=flip)
+            apply_wave_bend(geom, params, group_name=name, flip=side)
         except Exception as ex:  # report and continue with the other bends
             errors.append(f'Bend {i}: {ex}')
     return errors

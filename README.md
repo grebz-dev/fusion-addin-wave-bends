@@ -51,7 +51,20 @@ the allowed range of each parameter.*
   OK stays disabled until every value is in range. Each bend is measured once,
   when it is picked, so more bends can be added while a preview is shown. Each bend is cut as one
   timeline group: Unfold, Sketch, Extrude (cut), Refold.
-- **Edit Wave Bend** (same panel, and on the right-click menu of a wave bend's
+- **Wave Bend Flange** (Sheet Metal > Create panel). An edge flange with a wave
+  bend already cut in its bend. Pick straight edges of one sheet metal body and
+  set the flange height, angle, direction and height datum; the wave bend
+  options below are the Wave Bend dialog's own. **Preview is off by default**:
+  a flange over several edges, plus an unfold, cut and refold per bend, takes a
+  while to compute. With preview off, the dialog checks the settings against
+  each bend as the flange will make it (rule thickness, radius and K, the
+  angle, the edge length); OK builds the flange, measures the real bends and
+  cuts them as Wave Bend does, so Edit Wave Bend and Re-solve work on them. If
+  any bend can't be cut, nothing is kept. The sheet the flange is added to
+  stays stationary unless "Flip stationary side" is checked. Full-length
+  flanges only, for now; it uses Fusion's edge flange API, a Preview API in
+  Fusion 2707.
+- **Edit Wave Bend** (same panel as Wave Bend, and on the right-click menu of a wave bend's
   features, timeline group or bend faces). Pick the wave bend to change: a face
   of its bend in the canvas, any of its features in the timeline or browser, or
   its entry in the list (named after its timeline group). The chosen bend is

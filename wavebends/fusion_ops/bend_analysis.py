@@ -320,6 +320,32 @@ def _other_flange_depth(inner, edge_b, face_b, cyl) -> Optional[float]:
     return _face_depth(face_b, p, tangent)
 
 
+def distance(entity, point: adsk.core.Point3D) -> float:
+    """Shortest distance from a face (or other B-Rep entity) to a point, cm."""
+    mm = adsk.core.Application.get().measureManager
+    return mm.measureMinimumDistance(entity, point).value
+
+
+def flip_toward(face, point: adsk.core.Point3D) -> bool:
+    """The flip value whose stationary flange is nearest point.
+
+    Wave Bend Flange keeps the sheet the flange was added to stationary; flip
+    alone can't say which side that is when both tangent edges are as long.
+    """
+    best = None
+    for flip in (False, True):
+        try:
+            g = analyse(face, flip=flip)
+        except BendAnalysisError:
+            continue
+        d = distance(g.stationary_face, point)
+        if best is None or d < best[0]:
+            best = (d, flip)
+    if best is None:
+        raise BendAnalysisError('The bend is not bounded by two flat flanges.')
+    return best[1]
+
+
 # --------------------------------------------------------------------------- fingerprint
 
 def _vec(v):
