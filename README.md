@@ -49,7 +49,9 @@ the allowed range of each parameter.*
   and reads the K factor and relief sizes from the sheet metal rule. It shows
   the bend allowance, the slot count and the allowed range of every parameter.
   OK stays disabled until every value is in range. Each bend is measured once,
-  when it is picked, so more bends can be added while a preview is shown. Each bend is cut as one
+  when it is picked, so more bends can be added while a preview is shown. Picking a
+  bend that already has a wave bend opens Edit Wave Bend on it instead (among
+  other picks, it is left out with a note). Each bend is cut as one
   timeline group: Unfold, Sketch, Extrude (cut), Refold.
 - **Wave Bend Flange** (Sheet Metal > Create panel). An edge flange with a wave
   bend already cut in its bend. Pick straight edges of one sheet metal body and
