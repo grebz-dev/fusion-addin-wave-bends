@@ -15,7 +15,7 @@ from ...core import (SHAPE_OBROUND, SHAPE_RECTANGLE, WaveBendParams, bend_allowa
                      PATTERN_OFFSET_SLITS, SLIT_PATTERNS, Range, slit_fields, slit_limits,
                      strap_width, strap_angle)
 from ...fusion_ops import bend_analysis as ba
-from ...fusion_ops import ui_util
+from ...fusion_ops import picking, resolve_ops, ui_util
 from ...fusion_ops.wave_cut import BendRef, apply_to_bends
 
 app = adsk.core.Application.get()
@@ -53,7 +53,13 @@ def _fields(params: WaveBendParams):
     fields = ('slot_length', 'bridge', 'end_margin', 'overrun')
     return fields + (('corner_radius',) if params.shape == SHAPE_RECTANGLE else ())
 
+# Picking a bend that already has a wave bend opens Edit Wave Bend on it
+# instead (cutting over one breaks it), through this event: a command can't
+# start another from inside its own event handlers.
+EDIT_EVENT_ID = f'{config.COMPANY_NAME}_{config.ADDIN_NAME}_waveBendToEdit'
+
 local_handlers = []
+_handlers = []          # (event, handler) pairs on application events, removed on stop
 
 # Faces to preselect the next time the command starts (set by the auto watcher).
 _pending_faces = []
@@ -71,6 +77,8 @@ def start():
     if cmd_def is None:
         cmd_def = ui.commandDefinitions.addButtonDefinition(CMD_ID, CMD_NAME, CMD_DESCRIPTION, ICON_FOLDER)
     futil.add_handler(cmd_def.commandCreated, command_created)
+    event = app.registerCustomEvent(EDIT_EVENT_ID)
+    _handlers.append((event, futil.add_handler(event, _open_edit, local_handlers=[])))
 
     panel = ui_util.find_panel(ui)
     if panel and not panel.controls.itemById(CMD_ID):
@@ -81,6 +89,16 @@ def start():
 
 
 def stop():
+    for event, handler in _handlers:
+        try:
+            event.remove(handler)
+        except Exception:
+            pass
+    _handlers.clear()
+    try:
+        app.unregisterCustomEvent(EDIT_EVENT_ID)
+    except Exception:
+        pass
     panel = ui_util.find_panel(ui)
     control = panel.controls.itemById(CMD_ID) if panel else None
     if control:
@@ -134,7 +152,10 @@ def write_params(inputs, params: WaveBendParams):
 # Analysis of the current selection. Measured only when the selection or the
 # flip option changes (and when the cut runs), never while a preview is shown:
 # the previewed slots break the bend's tangent edges, so re-measuring then fails.
-_cache = {'geoms': [], 'errors': [], 'picks': {}}
+# waves: the design's wave bends (picking.WaveIndex), indexed when the dialog
+# opens. note: shown in the info box after a pick was dropped. busy: the
+# dialog is changing the selection itself.
+_cache = {'geoms': [], 'errors': [], 'picks': {}, 'waves': None, 'note': '', 'busy': False}
 
 
 def _analyse_all(inputs, refresh: bool = False, fresh: bool = False):
@@ -225,7 +246,56 @@ def apply_recommended(inputs, infos):
 
 def _update_info(inputs):
     geoms, errors = _analyse_all(inputs)
-    show_info(inputs, [g.info for g in geoms], errors)
+    show_info(inputs, [g.info for g in geoms], errors, note=_cache['note'])
+
+
+def _existing_wave(selection):
+    """The wave bend already cut into the picked bend, or None."""
+    index = _cache['waves']
+    if index is None or not index.waves:
+        return None
+    try:
+        return index.find(selection.entity, selection.point)
+    except Exception:
+        return None
+
+
+def _divert_existing(inputs) -> bool:
+    """Picks of bends that already have a wave bend: alone, hand over to Edit
+    Wave Bend (returns True); among other picks, drop them with a note."""
+    sel = inputs.itemById('bends')
+    found = [(i, _existing_wave(sel.selection(i))) for i in range(sel.selectionCount)]
+    found = [(i, wb) for i, wb in found if wb is not None]
+    if not found:
+        return False
+    if sel.selectionCount == 1:
+        app.fireCustomEvent(EDIT_EVENT_ID, found[0][1].record.wave_id)
+        return True
+    drop = {i for i, _ in found}
+    keep = [sel.selection(i).entity for i in range(sel.selectionCount) if i not in drop]
+    _cache['busy'] = True
+    try:
+        sel.clearSelection()
+        for entity in keep:
+            sel.addSelection(entity)
+    finally:
+        _cache['busy'] = False
+    names = ', '.join(wb.name for _, wb in found)
+    _cache['note'] = (f'<span style="color:#c00">{names} already has a wave bend; not added. '
+                      'Pick it on its own, or use Edit Wave Bend, to change it.</span>')
+    return False
+
+
+def _open_edit(args: adsk.core.CustomEventArgs):
+    """Start Edit Wave Bend on the wave bend picked in Wave Bend."""
+    try:
+        from ..editWave import entry as edit_ui   # editWave imports this module
+        edit_ui._pending['wave_id'] = args.additionalInfo
+        cmd_def = ui.commandDefinitions.itemById(edit_ui.CMD_ID)
+        if cmd_def:
+            cmd_def.execute()   # ends Wave Bend
+    except Exception:
+        futil.handle_error('Wave Bend: open Edit Wave Bend')
 
 
 def show_info(inputs, infos, errors, empty='Select one or more sheet metal bends.',
@@ -292,13 +362,17 @@ def _run(inputs, group: bool = True) -> list:
 def command_created(args: adsk.core.CommandCreatedEventArgs):
     global _defaults_applied, _pending_faces
     _defaults_applied = False
-    _cache['geoms'], _cache['errors'], _cache['picks'] = [], [], {}
+    _cache.update(geoms=[], errors=[], picks={}, waves=None, note='', busy=False)
     cmd = args.command
     inputs = cmd.commandInputs
     design = adsk.fusion.Design.cast(app.activeProduct)
     if design is None:
         ui.messageBox('Wave Bend needs an active Fusion design.')
         return
+    try:
+        _cache['waves'] = picking.WaveIndex(resolve_ops.active_wave_bends(design))
+    except Exception:
+        futil.log(f'Wave Bend: wave bends not indexed\n{traceback.format_exc()}')
     sel = inputs.addSelectionInput('bends', 'Bends', 'Select the bend faces to add wave slots to')
     sel.addSelectionFilter('CylindricalFaces')
     sel.setSelectionLimits(1, 0)
@@ -392,14 +466,24 @@ def _on_selection_changed(inputs):
 
 def command_pre_select(args: adsk.core.SelectionEventArgs):
     face = adsk.fusion.BRepFace.cast(args.selection.entity)
-    if face is None or not ba.is_bend_face(face):
+    if face is None:
         args.isSelectable = False
+    elif not ba.is_bend_face(face):
+        # A wave bend's cut bend often no longer pairs up as a bend; it is
+        # still pickable, and picking it opens Edit Wave Bend.
+        args.isSelectable = _existing_wave(args.selection) is not None
 
 
 def command_input_changed(args: adsk.core.InputChangedEventArgs):
     inputs = args.inputs
     changed = args.input
     try:
+        if _cache['busy']:
+            return
+        if changed.id == 'bends':
+            _cache['note'] = ''
+            if _divert_existing(inputs):
+                return
         if changed.id in ('bends', 'flip'):
             _on_selection_changed(inputs)
             return
