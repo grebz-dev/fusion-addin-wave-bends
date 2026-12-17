@@ -228,14 +228,16 @@ def _update_info(inputs):
     show_info(inputs, [g.info for g in geoms], errors)
 
 
-def show_info(inputs, infos, errors, empty='Select one or more sheet metal bends.'):
-    """Fill the info box: each bend, the allowed ranges, and every problem."""
+def show_info(inputs, infos, errors, empty='Select one or more sheet metal bends.',
+              note: str = ''):
+    """Fill the info box: note (if any bends), each bend, the allowed ranges,
+    and every problem."""
     info = inputs.itemById('info')
     if not infos and not errors:
         info.formattedText = empty
         return
     params = read_params(inputs)
-    lines = []
+    lines = [note] if note and infos else []
     slits = params.pattern in SLIT_PATTERNS
     for i, b in enumerate(infos, 1):
         line = (f'<b>Bend {i}</b>: T {_fmt(b.thickness)}, R {_fmt(b.inner_radius)}, '

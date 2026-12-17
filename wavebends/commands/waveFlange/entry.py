@@ -110,10 +110,7 @@ def _predict(inputs):
 
 def _refresh(inputs):
     infos, errors = _predict(inputs)
-    wave_ui.show_info(inputs, infos, errors, empty=PROMPT)
-    if infos:
-        info = inputs.itemById('info')
-        info.formattedText = ESTIMATE_NOTE + '<br>' + info.formattedText
+    wave_ui.show_info(inputs, infos, errors, empty=PROMPT, note=ESTIMATE_NOTE)
 
 
 def _value_input(inputs, name) -> adsk.core.ValueInput:
@@ -225,6 +222,9 @@ def command_validate_input(args: adsk.core.ValidateInputsEventArgs):
 def command_preview(args: adsk.core.CommandEventArgs):
     inputs = args.command.commandInputs
     if not inputs.itemById('preview').value:
+        return
+    infos, errors = _predict(inputs)
+    if not wave_ui.all_valid(inputs, infos, errors):
         return
     try:
         # As in Wave Bend: no timeline groups in a preview, and execute redoes the work.

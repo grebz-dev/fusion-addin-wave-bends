@@ -123,21 +123,67 @@ def create_flange(edges: Sequence[adsk.fusion.BRepEdge], height: adsk.core.Value
     return feature
 
 
+def _edge_line(edge):
+    p0, p1 = edge.startVertex.geometry, edge.endVertex.geometry
+    along = p0.vectorTo(p1)
+    length = along.length
+    along.normalize()
+    return p0, along, length
+
+
+def _made_by_edge(inner, line, reach: float) -> bool:
+    """Whether the bend with inner face inner runs along the edge line (p0, along, length).
+
+    reach: how far the bend axis can lie from the edge (a few times R + T).
+    """
+    p0, along, length = line
+    cyl = inner.geometry
+    axis = cyl.axis.copy()
+    axis.normalize()
+    if abs(axis.dotProduct(along)) < 0.999:
+        return False
+    to_axis = p0.vectorTo(cyl.origin)
+    off = to_axis.copy()
+    proj = axis.copy()
+    proj.scaleBy(to_axis.dotProduct(axis))
+    off.subtract(proj)
+    if off.length > reach:
+        return False
+    bb = inner.boundingBox
+    mid = adsk.core.Point3D.create((bb.minPoint.x + bb.maxPoint.x) / 2,
+                                   (bb.minPoint.y + bb.maxPoint.y) / 2,
+                                   (bb.minPoint.z + bb.maxPoint.z) / 2)
+    s = p0.vectorTo(mid).dotProduct(along)
+    return -reach <= s <= length + reach
+
+
 def flange_with_bends(edges: Sequence[adsk.fusion.BRepEdge], height: adsk.core.ValueInput,
                       angle: adsk.core.ValueInput, flip: bool, datum: str):
-    """Create the flange; return (feature, [BendRef] for each new bend).
+    """Create the flange; return (feature, [BendRef], one per edge).
 
+    A bend counts as the flange's when it is new and runs along a picked edge:
+    a corner relief can reshape a neighbouring bend, which then looks new too.
     Each BendRef keeps the sheet the flange was added to stationary (unless
     the wave bend's own flip says otherwise).
     """
     comp = edges[0].body.parentComponent
+    rule = rule_values(edges[0].body)
+    reach = 3 * (rule['bendRadius'] + rule['thickness']) + ba.TOL
+    lines = [_edge_line(e) for e in edges]
     points = [base_point(e) for e in edges]
     before = set(bend_faces(comp))
     feature = create_flange(edges, height, angle, flip, datum)
-    refs = []
+    found = [[] for _ in edges]
     for key, face in bend_faces(comp).items():
         if key in before:
             continue
-        point = min(points, key=lambda p: ba.distance(face, p))
-        refs.append(BendRef(face, stationary_point=point))
+        hits = [i for i, line in enumerate(lines) if _made_by_edge(face, line, reach)]
+        if hits:
+            i = min(hits, key=lambda j: ba.distance(face, points[j]))
+            found[i].append(face)
+    refs = []
+    for i, faces in enumerate(found, 1):
+        if len(faces) != 1:
+            raise FlangeError(f'Edge {i}: found {len(faces)} new bends along it, expected 1.')
+        refs.append(BendRef(faces[0], stationary_point=points[i - 1]))
     return feature, refs

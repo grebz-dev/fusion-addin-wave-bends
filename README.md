@@ -60,7 +60,8 @@ the allowed range of each parameter.*
   each bend as the flange will make it (rule thickness, radius and K, the
   angle, the edge length); OK builds the flange, measures the real bends and
   cuts them as Wave Bend does, so Edit Wave Bend and Re-solve work on them. If
-  any bend can't be cut, nothing is kept. The sheet the flange is added to
+  any bend can't be cut, the command fails as a whole, so the flange should go
+  too (not yet confirmed in Fusion). The sheet the flange is added to
   stays stationary unless "Flip stationary side" is checked. Full-length
   flanges only, for now; it uses Fusion's edge flange API, a Preview API in
   Fusion 2707.
