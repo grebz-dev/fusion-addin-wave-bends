@@ -60,7 +60,8 @@ the allowed range of each parameter.*
   default**: a flange over several edges, plus an unfold, cut and refold per
   bend, takes a while to compute. With it checked, the cuts are drawn once the
   inputs have been still for 0.8 s, so dragging a handle moves only the
-  flange. Until OK, the dialog checks the settings against
+  flange. Hold Ctrl (Cmd) to hide the preview and click picked edges off.
+  Until OK, the dialog checks the settings against
   each bend as the flange will make it (rule thickness, radius and K, the
   angle, the edge length); OK builds the flange, measures the real bends and
   cuts them as Wave Bend does, so Edit Wave Bend and Re-solve work on them. If
