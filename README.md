@@ -54,9 +54,13 @@ the allowed range of each parameter.*
 - **Wave Bend Flange** (Sheet Metal > Create panel). An edge flange with a wave
   bend already cut in its bend. Pick straight edges of one sheet metal body and
   set the flange height, angle, direction and height datum; the wave bend
-  options below are the Wave Bend dialog's own. **Preview is off by default**:
-  a flange over several edges, plus an unfold, cut and refold per bend, takes a
-  while to compute. With preview off, the dialog checks the settings against
+  options below are the Wave Bend dialog's own. Height and angle have drag
+  handles at the first picked edge, and the direction a flip arrow. The bare
+  flange always previews at once. **Preview (of the wave cuts) is off by
+  default**: a flange over several edges, plus an unfold, cut and refold per
+  bend, takes a while to compute. With it checked, the cuts are drawn once the
+  inputs have been still for 0.8 s, so dragging a handle moves only the
+  flange. Until OK, the dialog checks the settings against
   each bend as the flange will make it (rule thickness, radius and K, the
   angle, the edge length); OK builds the flange, measures the real bends and
   cuts them as Wave Bend does, so Edit Wave Bend and Re-solve work on them. If
