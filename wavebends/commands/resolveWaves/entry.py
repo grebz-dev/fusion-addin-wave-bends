@@ -20,8 +20,7 @@ CMD_ID = f'{config.COMPANY_NAME}_{config.ADDIN_NAME}_resolveWaves'
 CMD_NAME = 'Re-solve Wave Bends'
 CMD_DESCRIPTION = ('Update every wave bend after bends or flanges before it were edited: '
                    're-find the bend, refit the parameters, and redraw the slots.')
-ICON_FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                           'waveBend', 'resources', '')
+ICON_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'resources', '')
 
 local_handlers = []
 

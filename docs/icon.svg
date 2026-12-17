@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Wave Bends</title>
+  <polygon points="6.00,46.00 30.25,32.00 30.25,4.00 6.00,18.00" fill="#7f9bb8" stroke="#2f4a66" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="6.00,46.00 30.25,32.00 54.50,46.00 30.25,60.00" fill="#b4c8dc" stroke="#2f4a66" stroke-width="2" stroke-linejoin="round"/>
+  <polyline points="11.33,35.42 11.33,42.92 18.26,46.92" fill="none" stroke="#1b2836" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="18.12,31.50 18.12,39.00 25.05,43.00" fill="none" stroke="#1b2836" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="24.91,27.58 24.91,35.08 31.84,39.08" fill="none" stroke="#1b2836" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  
+</svg>

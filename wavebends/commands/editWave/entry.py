@@ -40,8 +40,7 @@ CMD_NAME = 'Edit Wave Bend'
 CMD_DESCRIPTION = ('Change the pattern and settings of an existing wave bend in place. '
                    'Its timeline features are kept, so later features stay attached. '
                    'Also on the right-click menu of a wave bend.')
-ICON_FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                           'waveBend', 'resources', '')
+ICON_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'resources', '')
 
 PROMPT = ('Pick a wave bend: a face of its bend, any of its features in the timeline '
           'or browser, or choose it from the list.')

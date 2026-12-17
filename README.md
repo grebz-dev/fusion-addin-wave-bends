@@ -1,7 +1,14 @@
-# fusion-addin-wave-bends
+# <img src="docs/icon.svg" width="48" height="48" alt="" align="top"> fusion-addin-wave-bends
 
 An Autodesk Fusion add-in that adds **wave bends** to sheet metal: a row of
 relief slots cut along and across a bend line, so the part can be bent by hand.
+
+![The Wave Bend dialog in Fusion, previewing slots on one bend of a hat bracket whose other three bends already have wave bends.](docs/screenshot.png)
+
+*The Wave Bend dialog previewing obround slots (blue) on one bend of a 2.5 mm
+steel hat bracket. The other three bends already carry Slots (back left),
+Smile (arc) and Smile (trapezoid) cuts. The dialog shows the measured bend and
+the allowed range of each parameter.*
 
 > **Status:** the core is unit-tested, and the add-in has been validated in Fusion
 > 2707 (dialog, cut, Auto Wave Bend). See "Validation in Fusion" in
@@ -99,6 +106,10 @@ To try code changes without registering the add-in, run
 `tools/fusion_dev_reload.py` as a Fusion script after each change. It reloads the
 add-in from this folder and keeps its event handlers alive. Don't run the
 registered add-in at the same time.
+
+The icons (the add-in's `AddInIcon.svg`, `docs/icon.svg` and the command
+buttons' PNGs) are drawn by `tools/make_icons.py`; rerun it after changing it.
+It needs Inkscape.
 
 `wavebends/core/` is pure Python. `wavebends/fusion_ops/` and
 `wavebends/commands/` are the Fusion adapter and UI.
