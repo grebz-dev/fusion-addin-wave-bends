@@ -66,6 +66,11 @@ def top_edges(top):
     return out
 
 
+def _bbox(body):
+    b = body.boundingBox
+    return tuple(round(v, 4) for v in b.minPoint.asArray() + b.maxPoint.asArray())
+
+
 def run_case(design, x0, name, pick, height=2.5, angle=90.0, datum='outer',
              flange_flip=False, wave_flip=False, pattern='slots', w=10.0, h=6.0,
              params_from=None):
@@ -111,8 +116,11 @@ def run_case(design, x0, name, pick, height=2.5, angle=90.0, datum='outer',
             'real_issues': [i.message for i in core.validate(m, params)],
         })
     res['rows'] = rows
+    before = _bbox(body)
     res['cut_errors'] = wc.apply_to_bends(design, refs, params, flip=wave_flip, group=True,
                                           pattern_label=pattern)
+    # The cuts must leave the part where it was (a refold once swung it round).
+    res['moved'] = _bbox(body) != before
     res['unhealthy'] = [tl.item(i).name for i in range(start, tl.count)
                         if not tl.item(i).isGroup and tl.item(i).healthState != 0]
     return res
@@ -131,6 +139,9 @@ CASES = [
     dict(name='wave flip (flange stationary)', pick=['long0'], wave_flip=True),
     dict(name='two adjacent edges (mitre)', pick=['long0', 'short0']),
     dict(name='three edges (U)', pick=['long0', 'short0', 'long1']),
+    dict(name='four edges (box)', pick=['long0', 'short0', 'long1', 'short1']),
+    dict(name='two adjacent edges, wave flip', pick=['long0', 'short0'], wave_flip=True),
+    dict(name='two adjacent edges, smile', pick=['long0', 'short0'], pattern='smile_trapezoid'),
     dict(name='smile arc', pick=['long0'], pattern='smile_arc'),
     dict(name='offset slits', pick=['long0'], pattern='offset_slits'),
     dict(name='short edge 8 mm', pick=['short0'], w=10.0, h=0.8),

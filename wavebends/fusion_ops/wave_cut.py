@@ -23,6 +23,46 @@ class WaveCutError(Exception):
     pass
 
 
+class RefoldMovedError(WaveCutError):
+    """The refold left the body somewhere else. Fusion 2707's Refold does not
+    always keep the unfold's stationary side still: on a second bend sharing a
+    corner with an earlier one it can swing the rest of the part instead."""
+
+
+def _anchor(geom: ba.BendGeometry) -> adsk.core.Point3D:
+    """The body vertex farthest from the bend axis: where it is after the
+    refold shows whether the body stayed put (the cuts never reach it)."""
+    cyl = geom.inner_face.geometry
+    axis = cyl.axis.copy()
+    axis.normalize()
+
+    def off_axis(p):
+        v = cyl.origin.vectorTo(p)
+        along = axis.copy()
+        along.scaleBy(v.dotProduct(axis))
+        v.subtract(along)
+        return v.length
+    best = max((v.geometry for v in geom.body.vertices), key=off_axis)
+    return best.copy()
+
+
+def _still_there(comp, point: adsk.core.Point3D) -> bool:
+    for body in comp.bRepBodies:
+        for v in body.vertices:
+            if v.geometry.distanceTo(point) < ba.TOL:
+                return True
+    return False
+
+
+def _delete(features) -> None:
+    for f in reversed(features):
+        try:
+            if f.isValid:
+                f.deleteMe()
+        except Exception:
+            pass
+
+
 def _point(geom: ba.BendGeometry, s: float, t: float) -> adsk.core.Point3D:
     o, e, u = geom.origin, geom.along, geom.across
     return adsk.core.Point3D.create(o.x + s * e.x + t * u.x,
@@ -149,6 +189,7 @@ def apply_wave_bend(geom: ba.BendGeometry, params: WaveBendParams,
                         signature=layout_signature(geom.info, params, ba.frame(geom)))
 
     body = geom.body
+    anchor = _anchor(geom)
     comp: adsk.fusion.Component = body.parentComponent
     design = adsk.fusion.Design.cast(comp.parentDesign)
     timeline = design.timeline if design.designType == adsk.fusion.DesignTypes.ParametricDesignType else None
@@ -196,6 +237,9 @@ def apply_wave_bend(geom: ba.BendGeometry, params: WaveBendParams,
     rf_input = feats.refoldFeatures.createInput(unfold)
     refold = feats.refoldFeatures.add(rf_input)
     created.append(refold)
+    if not _still_there(comp, anchor):
+        _delete(created)
+        raise RefoldMovedError('The refold moved the part.')
 
     # 5. Record what this wave bend is (for re-solve) and group the timeline entries.
     records.write_record(unfold, sketch, cut, refold, record)
@@ -262,10 +306,20 @@ def apply_to_bends(design: adsk.fusion.Design, refs: Sequence[BendRef], params: 
             side = flip
             if ref.stationary_point is not None:
                 side = ba.flip_toward(face, ref.stationary_point) != flip
-            geom = ba.analyse(face, flip=side)
             name = (cp.group_name(numbers[i - 1], pattern_label or params.pattern)
                     if group else None)
-            apply_wave_bend(geom, params, group_name=name, flip=side)
+            try:
+                apply_wave_bend(ba.analyse(face, flip=side), params, group_name=name,
+                                flip=side)
+            except RefoldMovedError:
+                # Fusion's refold kept the other side still: keep that side
+                # still from the start instead (the cut is the same).
+                face = ref.resolve(design)
+                if face is None:
+                    raise WaveCutError('could not be found again after a failed refold.')
+                side = not side
+                apply_wave_bend(ba.analyse(face, flip=side), params, group_name=name,
+                                flip=side)
         except Exception as ex:  # report and continue with the other bends
             errors.append(f'Bend {i}: {ex}')
     return errors

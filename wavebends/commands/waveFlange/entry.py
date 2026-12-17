@@ -68,8 +68,11 @@ local_handlers = []
 # so they never read the edges themselves.
 # cmd: the open command. seq: counts input changes; a settle timer only
 # counts if no change came after it. full: the next preview may cut.
+# held: Ctrl (Cmd) is down; the preview is hidden so the picked edges, which
+# the previewed flange would consume, can be clicked to remove them.
 _state = {'defaults_applied': False, 'picks': {}, 'cmd': None, 'seq': 0, 'full': False,
-          'timer': None}
+          'timer': None, 'held': False}
+HOLD_KEYS = ('ControlKeyCode', 'MetaKeyCode')
 _handlers = []          # (event, handler) pairs on application events, removed on stop
 
 
@@ -110,9 +113,14 @@ def stop():
 # --------------------------------------------------------------------------- helpers
 
 def _edges(inputs) -> list:
+    """The picked edges as they are now; [] if any isn't a valid edge (Fusion
+    can hand back a stale entity for a moment after a pick is removed)."""
     sel = inputs.itemById('edges')
-    return [adsk.fusion.BRepEdge.cast(sel.selection(i).entity)
-            for i in range(sel.selectionCount)]
+    edges = [adsk.fusion.BRepEdge.cast(sel.selection(i).entity)
+             for i in range(sel.selectionCount)]
+    if not edges or any(e is None or not e.isValid for e in edges):
+        return []
+    return edges
 
 
 def _datum(inputs) -> str:
@@ -232,7 +240,8 @@ def _on_settled(args: adsk.core.CustomEventArgs):
     """No input changed for SETTLE_SECONDS: preview the cuts too."""
     try:
         cmd = _state['cmd']
-        if cmd is None or args.additionalInfo != str(_state['seq']):
+        if (cmd is None or _state['held']
+                or args.additionalInfo != str(_state['seq'])):
             return
         if not cmd.commandInputs.itemById('preview').value:
             return
@@ -256,6 +265,8 @@ def _run(inputs, group: bool = True) -> list:
     """Build the flange and cut its bends. Returns error messages."""
     design = adsk.fusion.Design.cast(app.activeProduct)
     edges = _edges(inputs)
+    if not edges:
+        return ['The picked edges could not be read; pick them again.']
     try:
         _, refs = flange_ops.flange_with_bends(
             edges, _value_input(inputs, 'height'), _value_input(inputs, 'angle'),
@@ -273,7 +284,7 @@ def _run(inputs, group: bool = True) -> list:
 # --------------------------------------------------------------------------- events
 
 def command_created(args: adsk.core.CommandCreatedEventArgs):
-    _state.update(defaults_applied=False, picks={}, cmd=None, full=False)
+    _state.update(defaults_applied=False, picks={}, cmd=None, full=False, held=False)
     _cancel_timer()
     cmd = args.command
     inputs = cmd.commandInputs
@@ -324,6 +335,40 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     futil.add_handler(cmd.validateInputs, command_validate_input, local_handlers=local_handlers)
     futil.add_handler(cmd.preSelect, command_pre_select, local_handlers=local_handlers)
     futil.add_handler(cmd.destroy, command_destroy, local_handlers=local_handlers)
+    futil.add_handler(cmd.keyDown, command_key_down, local_handlers=local_handlers)
+    futil.add_handler(cmd.keyUp, command_key_up, local_handlers=local_handlers)
+
+
+def _is_hold_key(args) -> bool:
+    return any(args.keyCode == getattr(adsk.core.KeyCodes, name, None) for name in HOLD_KEYS)
+
+
+def command_key_down(args: adsk.core.KeyboardEventArgs):
+    """Ctrl (Cmd) down: hide the preview, so the picked edges show and can be removed."""
+    try:
+        if not _is_hold_key(args) or _state['held']:
+            return
+        _state['held'] = True
+        _cancel_timer()
+        _state['full'] = False
+        if _state['cmd'] is not None:
+            _state['cmd'].doExecutePreview()
+    except Exception:
+        futil.handle_error('Wave Bend Flange keyDown')
+
+
+def command_key_up(args: adsk.core.KeyboardEventArgs):
+    """Ctrl (Cmd) up: the flange previews again, the cuts once settled."""
+    try:
+        if not _is_hold_key(args) or not _state['held']:
+            return
+        _state['held'] = False
+        cmd = _state['cmd']
+        if cmd is not None:
+            _changed(cmd.commandInputs, 'key')
+            cmd.doExecutePreview()
+    except Exception:
+        futil.handle_error('Wave Bend Flange keyUp')
 
 
 def command_pre_select(args: adsk.core.SelectionEventArgs):
@@ -374,7 +419,7 @@ def command_validate_input(args: adsk.core.ValidateInputsEventArgs):
 def command_preview(args: adsk.core.CommandEventArgs):
     """The bare flange; with Preview checked and the inputs settled, the cuts too."""
     inputs = args.command.commandInputs
-    if not _flange_ok(inputs):
+    if _state['held'] or not _flange_ok(inputs) or not _edges(inputs):
         return
     args.isValidResult = False   # execute redoes the work
     infos, errors = _predict(inputs)
@@ -413,4 +458,4 @@ def command_destroy(args: adsk.core.CommandEventArgs):
     global local_handlers
     local_handlers = []
     _cancel_timer()
-    _state.update(picks={}, cmd=None, full=False)
+    _state.update(picks={}, cmd=None, full=False, held=False)
