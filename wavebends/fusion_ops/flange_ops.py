@@ -50,20 +50,13 @@ def rule_values(body) -> Dict[str, float]:
     return values
 
 
-def predict(edges: Sequence[adsk.fusion.BRepEdge], height: float, angle: float,
-            datum: str) -> Tuple[list, List[str]]:
-    """Predicted BendInfo per edge, and problems, before the flange exists."""
-    if not edges:
-        return [], []
-    try:
-        rule = rule_values(edges[0].body)
-    except FlangeError as ex:
-        return [], [str(ex)]
-    infos = [cf.predict_flange_bend(rule['thickness'], rule['bendRadius'], angle, e.length,
-                                    height, rule['kFactor'], rule['reliefWidth'],
-                                    rule['reliefRemnant'], datum)
-             for e in edges]
-    return infos, []
+def predict(lengths: Sequence[float], rule: Dict[str, float], height: float, angle: float,
+            datum: str) -> list:
+    """Predicted BendInfo per edge (by length), before the flange exists."""
+    return [cf.predict_flange_bend(rule['thickness'], rule['bendRadius'], angle, length,
+                                   height, rule['kFactor'], rule['reliefWidth'],
+                                   rule['reliefRemnant'], datum)
+            for length in lengths]
 
 
 def base_point(edge: adsk.fusion.BRepEdge) -> adsk.core.Point3D:

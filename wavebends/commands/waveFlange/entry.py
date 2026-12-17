@@ -51,8 +51,13 @@ DATUM_LABELS = {
 DEFAULT_HEIGHT = 2.0   # cm, shown in the design's units
 
 local_handlers = []
-# Whether recommended values have been applied for the current edges.
-_state = {'defaults_applied': False}
+# defaults_applied: whether recommended values have been applied for the
+# current edges. picks: each picked edge, measured once when it is picked,
+# by pick point: (length, sheet metal rule values) or an Exception. While a
+# preview is shown the previewed flange has consumed the picked edges, and
+# Fusion still runs inputChanged and validateInputs then, so they never
+# read the edges themselves.
+_state = {'defaults_applied': False, 'picks': {}}
 
 
 def start():
@@ -98,14 +103,36 @@ def _flange_issues(inputs) -> list:
     return issues
 
 
+def _measure_picks(inputs):
+    """Measure newly picked edges; forget removed ones. Only on selection changes."""
+    sel = inputs.itemById('edges')
+    known, keep = _state['picks'], {}
+    for i in range(sel.selectionCount):
+        selection = sel.selection(i)
+        key = wave_ui._pick_key(selection)
+        entry = known.get(key)
+        if entry is None:
+            try:
+                edge = adsk.fusion.BRepEdge.cast(selection.entity)
+                entry = (edge.length, flange_ops.rule_values(edge.body))
+            except Exception as ex:
+                entry = ex
+        keep[key] = entry
+    _state['picks'] = keep
+
+
 def _predict(inputs):
-    """([BendInfo] as the flange will make them, errors)."""
-    edges = _edges(inputs)
+    """([BendInfo] as the flange will make them, errors), from the measured picks."""
+    picks = list(_state['picks'].values())
     issues = _flange_issues(inputs)
-    if not edges or issues:
+    if not picks or issues:
         return [], issues
-    return flange_ops.predict(edges, inputs.itemById('height').value,
-                              inputs.itemById('angle').value, _datum(inputs))
+    errors = [f'Edge {i}: {p}' for i, p in enumerate(picks, 1) if isinstance(p, Exception)]
+    if errors:
+        return [], errors
+    lengths = [length for length, _ in picks]
+    return flange_ops.predict(lengths, picks[0][1], inputs.itemById('height').value,
+                              inputs.itemById('angle').value, _datum(inputs)), []
 
 
 def _refresh(inputs):
@@ -140,6 +167,7 @@ def _run(inputs, group: bool = True) -> list:
 
 def command_created(args: adsk.core.CommandCreatedEventArgs):
     _state['defaults_applied'] = False
+    _state['picks'] = {}
     cmd = args.command
     inputs = cmd.commandInputs
     design = adsk.fusion.Design.cast(app.activeProduct)
@@ -197,6 +225,8 @@ def command_input_changed(args: adsk.core.InputChangedEventArgs):
     inputs = args.inputs
     changed = args.input
     try:
+        if changed.id == 'edges':
+            _measure_picks(inputs)
         infos, _ = _predict(inputs)
         if not infos:
             _state['defaults_applied'] = False
@@ -253,3 +283,4 @@ def command_execute(args: adsk.core.CommandEventArgs):
 def command_destroy(args: adsk.core.CommandEventArgs):
     global local_handlers
     local_handlers = []
+    _state['picks'] = {}
