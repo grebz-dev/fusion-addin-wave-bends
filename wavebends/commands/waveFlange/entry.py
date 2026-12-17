@@ -4,11 +4,14 @@ Sheet Metal > Create. Pick straight edges of one sheet metal body, set the
 flange (height, angle, direction, height datum) and the wave bend options,
 which are the Wave Bend dialog's own (waveBend.entry.add_param_inputs).
 
-Preview is off by default: a flange over several edges, plus an unfold, cut
-and refold per bend, takes a while to compute. While it is off, the dialog
-checks the wave bend settings against each bend as the flange will make it
-(core.flange.predict_flange_bend: rule thickness, radius and K, the angle,
-the edge length). OK builds the flange, measures the real bends and cuts
+Once an edge is picked, height and angle have drag manipulators at the first
+edge, and the flange direction an arrow. The bare flange always previews, at
+once. The wave bend cuts (an unfold, cut and refold per bend) are slow, so
+they preview only with Preview checked (off by default), and only once the
+inputs have been still for SETTLE_SECONDS: while a manipulator is dragged,
+just the flange follows it. The dialog checks the wave bend settings against
+each bend as the flange will make it (core.flange.predict_flange_bend: rule
+thickness, radius and K, the angle, the edge length). OK builds the flange, measures the real bends and cuts
 them through the same code as Wave Bend, so Edit Wave Bend and Re-solve work
 on the result. If any bend can't be cut, nothing is kept.
 
@@ -18,6 +21,7 @@ The sheet the flange is added to stays stationary while each bend is cut;
 
 import math
 import os
+import threading
 
 import adsk.core
 import adsk.fusion
@@ -49,15 +53,24 @@ DATUM_LABELS = {
     cf.DATUM_TANGENT: 'Tangent to bend',
 }
 DEFAULT_HEIGHT = 2.0   # cm, shown in the design's units
+# The wave bend cuts are previewed once the inputs have been still this long.
+SETTLE_SECONDS = 0.8
+SETTLED_EVENT_ID = f'{config.COMPANY_NAME}_{config.ADDIN_NAME}_waveFlangeSettled'
+# Inputs whose change re-places the manipulators.
+FRAME_INPUTS = ('edges', 'angle', 'flange_flip')
 
 local_handlers = []
 # defaults_applied: whether recommended values have been applied for the
 # current edges. picks: each picked edge, measured once when it is picked,
-# by pick point: (length, sheet metal rule values) or an Exception. While a
-# preview is shown the previewed flange has consumed the picked edges, and
-# Fusion still runs inputChanged and validateInputs then, so they never
-# read the edges themselves.
-_state = {'defaults_applied': False, 'picks': {}}
+# by pick point: (length, sheet metal rule values, edge frame) or an
+# Exception. While a preview is shown the previewed flange has consumed the
+# picked edges, and Fusion still runs inputChanged and validateInputs then,
+# so they never read the edges themselves.
+# cmd: the open command. seq: counts input changes; a settle timer only
+# counts if no change came after it. full: the next preview may cut.
+_state = {'defaults_applied': False, 'picks': {}, 'cmd': None, 'seq': 0, 'full': False,
+          'timer': None}
+_handlers = []          # (event, handler) pairs on application events, removed on stop
 
 
 def start():
@@ -69,9 +82,22 @@ def start():
     panel = ui_util.find_panel(ui, PANEL)
     if panel and not panel.controls.itemById(CMD_ID):
         panel.controls.addCommand(cmd_def)
+    event = app.registerCustomEvent(SETTLED_EVENT_ID)
+    _handlers.append((event, futil.add_handler(event, _on_settled, local_handlers=[])))
 
 
 def stop():
+    _cancel_timer()
+    for event, handler in _handlers:
+        try:
+            event.remove(handler)
+        except Exception:
+            pass
+    _handlers.clear()
+    try:
+        app.unregisterCustomEvent(SETTLED_EVENT_ID)
+    except Exception:
+        pass
     panel = ui_util.find_panel(ui, PANEL)
     control = panel.controls.itemById(CMD_ID) if panel else None
     if control:
@@ -114,7 +140,8 @@ def _measure_picks(inputs):
         if entry is None:
             try:
                 edge = adsk.fusion.BRepEdge.cast(selection.entity)
-                entry = (edge.length, flange_ops.rule_values(edge.body))
+                entry = (edge.length, flange_ops.rule_values(edge.body),
+                         flange_ops.edge_frame(edge))
             except Exception as ex:
                 entry = ex
         keep[key] = entry
@@ -130,7 +157,7 @@ def _predict(inputs):
     errors = [f'Edge {i}: {p}' for i, p in enumerate(picks, 1) if isinstance(p, Exception)]
     if errors:
         return [], errors
-    lengths = [length for length, _ in picks]
+    lengths = [p[0] for p in picks]
     rule = picks[0][1]
     height, angle, datum = (inputs.itemById('height').value, inputs.itemById('angle').value,
                             _datum(inputs))
@@ -140,6 +167,79 @@ def _predict(inputs):
                     f'{wave_ui._fmt(low - rule["thickness"])} of it, plus 1 T of flat '
                     f'flange).']
     return flange_ops.predict(lengths, rule, height, angle, datum), []
+
+
+def _flange_ok(inputs) -> bool:
+    """Enough to build the bare flange: measured edges and a sane height and angle."""
+    picks = list(_state['picks'].values())
+    return (bool(picks) and not any(isinstance(p, Exception) for p in picks)
+            and not _flange_issues(inputs))
+
+
+def _flipped(inputs) -> bool:
+    return inputs.itemById('flange_flip').isDirectionFlipped
+
+
+def _place_manipulators(inputs):
+    """Put the height, angle and direction manipulators on the first picked edge;
+    hide those inputs until there is one (an unplaced manipulator sits at the origin)."""
+    names = ('height', 'angle', 'flange_flip')
+    frame = next((p[2] for p in _state['picks'].values() if not isinstance(p, Exception)),
+                 None)
+    for name in names:
+        inputs.itemById(name).isVisible = frame is not None
+    if frame is None:
+        return
+    P, V = adsk.core.Point3D.create, adsk.core.Vector3D.create
+    mid, out, up = P(*frame[0]), V(*frame[1]), V(*frame[2])
+    side = up.copy()
+    if _flipped(inputs):
+        side.scaleBy(-1)
+    a = inputs.itemById('angle').value
+    toward = V(out.x * math.cos(a) + side.x * math.sin(a),
+               out.y * math.cos(a) + side.y * math.sin(a),
+               out.z * math.cos(a) + side.z * math.sin(a))
+    inputs.itemById('angle').setManipulator(mid, out, side)
+    inputs.itemById('height').setManipulator(mid, toward)
+    inputs.itemById('flange_flip').setManipulator(mid, up)
+
+
+def _cancel_timer():
+    timer = _state['timer']
+    if timer is not None:
+        timer.cancel()
+    _state['timer'] = None
+
+
+def _changed(inputs, changed_id):
+    """An input changed: preview just the flange now, and the cuts once it settles."""
+    _cancel_timer()
+    _state['seq'] += 1
+    if changed_id == 'preview':
+        _state['full'] = True   # ticking Preview shows the cuts at once
+        return
+    _state['full'] = False
+    if inputs.itemById('preview').value:
+        seq = _state['seq']
+        timer = threading.Timer(SETTLE_SECONDS, app.fireCustomEvent,
+                                [SETTLED_EVENT_ID, str(seq)])
+        timer.daemon = True
+        _state['timer'] = timer
+        timer.start()
+
+
+def _on_settled(args: adsk.core.CustomEventArgs):
+    """No input changed for SETTLE_SECONDS: preview the cuts too."""
+    try:
+        cmd = _state['cmd']
+        if cmd is None or args.additionalInfo != str(_state['seq']):
+            return
+        if not cmd.commandInputs.itemById('preview').value:
+            return
+        _state['full'] = True
+        cmd.doExecutePreview()
+    except Exception:
+        futil.handle_error('Wave Bend Flange settled')
 
 
 def _refresh(inputs):
@@ -159,7 +259,7 @@ def _run(inputs, group: bool = True) -> list:
     try:
         _, refs = flange_ops.flange_with_bends(
             edges, _value_input(inputs, 'height'), _value_input(inputs, 'angle'),
-            inputs.itemById('flange_flip').value, _datum(inputs))
+            _flipped(inputs), _datum(inputs))
     except Exception as ex:
         return [f'Flange: {ex}']
     if not refs:
@@ -173,8 +273,8 @@ def _run(inputs, group: bool = True) -> list:
 # --------------------------------------------------------------------------- events
 
 def command_created(args: adsk.core.CommandCreatedEventArgs):
-    _state['defaults_applied'] = False
-    _state['picks'] = {}
+    _state.update(defaults_applied=False, picks={}, cmd=None, full=False)
+    _cancel_timer()
     cmd = args.command
     inputs = cmd.commandInputs
     design = adsk.fusion.Design.cast(app.activeProduct)
@@ -188,13 +288,20 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     edges.setSelectionLimits(1, 0)
     edges.tooltip = 'Straight outside edges of one sheet metal body.'
 
-    height = inputs.addValueInput('height', 'Height', units,
-                                  adsk.core.ValueInput.createByReal(DEFAULT_HEIGHT))
-    height.tooltip = 'Flange height, measured from the height datum.'
-    angle = inputs.addValueInput('angle', 'Flange angle', 'deg',
-                                 adsk.core.ValueInput.createByString('90 deg'))
-    angle.tooltip = 'Bend angle of the flange.'
-    inputs.addBoolValueInput('flange_flip', 'Flip flange direction', True, '', False)
+    height = inputs.addDistanceValueCommandInput(
+        'height', 'Height', adsk.core.ValueInput.createByReal(DEFAULT_HEIGHT))
+    height.minimumValue = 0.0
+    height.isMinimumValueInclusive = False
+    height.tooltip = 'Flange height, measured from the height datum. Drag the arrow to set it.'
+    angle = inputs.addAngleValueCommandInput('angle', 'Flange angle',
+                                             adsk.core.ValueInput.createByString('90 deg'))
+    # No minimumValue/maximumValue: in Fusion 2707 setting minimumValue = 0
+    # fails ("greater than maximum value") even after maximumValue = pi.
+    # _flange_issues rejects angles outside (0, 180] instead.
+    angle.tooltip = 'Bend angle of the flange. Drag the arc to set it.'
+    direction = inputs.addDirectionCommandInput('flange_flip', 'Flip flange direction')
+    direction.tooltip = 'Which side of the sheet the flange goes to. Click the arrow to flip.'
+
     datum = inputs.addDropDownCommandInput('datum', 'Height datum',
                                            adsk.core.DropDownStyles.TextListDropDownStyle)
     for key, label in DATUM_LABELS.items():
@@ -202,6 +309,11 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     datum.tooltip = 'Where the flange height is measured from.'
 
     wave_ui.add_param_inputs(inputs, units, preview=True, preview_default=False, empty=PROMPT)
+    inputs.itemById('preview').tooltip = (
+        'Preview the wave bend cuts as well (slow). The flange itself always previews; '
+        f'the cuts follow once the inputs have been still for {SETTLE_SECONDS:g} s.')
+    _place_manipulators(inputs)
+    _state['cmd'] = cmd
     flip = inputs.itemById('flip')
     flip.tooltip = ('Off: the sheet the flange is added to stays still while each bend is '
                     'cut. On: the new flange does.')
@@ -234,6 +346,9 @@ def command_input_changed(args: adsk.core.InputChangedEventArgs):
     try:
         if changed.id == 'edges':
             _measure_picks(inputs)
+        if changed.id in FRAME_INPUTS:
+            _place_manipulators(inputs)
+        _changed(inputs, changed.id)
         infos, _ = _predict(inputs)
         if not infos:
             _state['defaults_applied'] = False
@@ -257,20 +372,27 @@ def command_validate_input(args: adsk.core.ValidateInputsEventArgs):
 
 
 def command_preview(args: adsk.core.CommandEventArgs):
+    """The bare flange; with Preview checked and the inputs settled, the cuts too."""
     inputs = args.command.commandInputs
-    if not inputs.itemById('preview').value:
+    if not _flange_ok(inputs):
         return
+    args.isValidResult = False   # execute redoes the work
     infos, errors = _predict(inputs)
-    if not wave_ui.all_valid(inputs, infos, errors):
-        return
+    cut = (inputs.itemById('preview').value and _state['full']
+           and wave_ui.all_valid(inputs, infos, errors))
     try:
-        # As in Wave Bend: no timeline groups in a preview, and execute redoes the work.
-        errors = _run(inputs, group=False)
-        args.isValidResult = False
+        if cut:
+            # As in Wave Bend: no timeline groups in a preview.
+            errors = _run(inputs, group=False)
+        else:
+            flange_ops.create_flange(_edges(inputs), _value_input(inputs, 'height'),
+                                     _value_input(inputs, 'angle'), _flipped(inputs),
+                                     _datum(inputs))
+            errors = []
         if errors:
             futil.log('Wave Bend Flange preview: ' + '; '.join(errors))
-    except Exception:
-        futil.handle_error('Wave Bend Flange preview')
+    except Exception as ex:
+        futil.log(f'Wave Bend Flange preview: {ex}')
 
 
 def command_execute(args: adsk.core.CommandEventArgs):
@@ -290,4 +412,5 @@ def command_execute(args: adsk.core.CommandEventArgs):
 def command_destroy(args: adsk.core.CommandEventArgs):
     global local_handlers
     local_handlers = []
-    _state['picks'] = {}
+    _cancel_timer()
+    _state.update(picks={}, cmd=None, full=False)

@@ -87,6 +87,27 @@ def base_point(edge: adsk.fusion.BRepEdge) -> adsk.core.Point3D:
     return mid
 
 
+def edge_frame(edge: adsk.fusion.BRepEdge):
+    """(middle, outward, up) of an edge, as plain (x, y, z) tuples.
+
+    outward: in the sheet's plane, away from the sheet. up: the outward normal
+    of the sheet face the edge lies on, the side an unflipped flange goes to
+    (checked in Fusion 2707). Plain tuples, so they outlive the edge.
+    """
+    face = sorted(edge.faces, key=lambda f: f.area, reverse=True)[0]
+    p0, p1 = edge.startVertex.geometry, edge.endVertex.geometry
+    mid = adsk.core.Point3D.create((p0.x + p1.x) / 2, (p0.y + p1.y) / 2, (p0.z + p1.z) / 2)
+    ok, up = face.evaluator.getNormalAtPoint(mid)
+    if not ok:
+        up = face.geometry.normal
+    inside = base_point(edge)
+    out = inside.vectorTo(mid)
+    if out.length < ba.TOL:   # base_point found no inside: guess
+        out = up.crossProduct(p0.vectorTo(p1))
+    out.normalize()
+    return mid.asArray(), out.asArray(), up.asArray()
+
+
 def bend_faces(component) -> Dict[tuple, adsk.fusion.BRepFace]:
     """{bend key: inner face} over the component's sheet metal bodies."""
     result = {}
