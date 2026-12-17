@@ -10,6 +10,7 @@ All lengths are cm (Fusion internal units); angles in radians.
 import math
 from typing import Optional
 
+from . import heuristics as H
 from .model import BendInfo
 
 # Where the flange height is measured from (FlangeHeightDatumTypes in Fusion).
@@ -22,15 +23,21 @@ DATUMS = (DATUM_OUTER, DATUM_INNER, DATUM_TANGENT)
 def flange_setback(thickness: float, radius: float, angle: float, datum: str) -> float:
     """How much of the flange height the bend takes up, measured from the datum.
 
-    Exact for 90 degrees; for other angles it uses the virtual-sharp setback
-    R*tan(theta/2) (or (R+T)*tan(theta/2) for the outer datum), which is only
-    used to bound the overrun, so an estimate is enough.
+    Inner and outer: the virtual-sharp setback, R*tan(theta/2) and
+    (R+T)*tan(theta/2). Tangent to bend: R+T at any angle, as Fusion 2707
+    builds it (measured at 45, 90 and 135 degrees, with R = T and R != T).
     """
     if datum == DATUM_TANGENT:
-        return 0.0
+        return radius + thickness
     r = radius + thickness if datum == DATUM_OUTER else radius
     half = min(angle, math.pi * 0.999) / 2
     return r * math.tan(half)
+
+
+def min_flange_height(thickness: float, radius: float, angle: float, datum: str) -> float:
+    """Lowest flange height that leaves the flange flat material a wave bend can use."""
+    return (flange_setback(thickness, radius, angle, datum)
+            + H.MIN_FLANGE_REMNANT_T * thickness)
 
 
 def predict_flange_bend(thickness: float, radius: float, angle: float, edge_length: float,

@@ -22,12 +22,28 @@ class SetbackTest(unittest.TestCase):
         self.assertAlmostEqual(F.flange_setback(2 * MM, 3 * MM, math.pi / 2, F.DATUM_INNER),
                                3 * MM)
 
-    def test_tangent_is_zero(self):
-        self.assertEqual(F.flange_setback(2 * MM, 3 * MM, math.pi / 2, F.DATUM_TANGENT), 0.0)
+    def test_tangent_is_radius_plus_thickness_at_any_angle(self):
+        # As Fusion 2707 builds it, measured at 45, 90 and 135 degrees.
+        for deg in (45, 90, 135):
+            self.assertAlmostEqual(
+                F.flange_setback(1 * MM, 3 * MM, math.radians(deg), F.DATUM_TANGENT), 4 * MM)
+
+    def test_min_height_leaves_flat_material(self):
+        t, r = 2 * MM, 3 * MM
+        h = F.min_flange_height(t, r, math.pi / 2, F.DATUM_OUTER)
+        self.assertGreater(h, F.flange_setback(t, r, math.pi / 2, F.DATUM_OUTER))
 
     def test_shallow_angle_sets_back_less(self):
         self.assertLess(F.flange_setback(2 * MM, 3 * MM, math.radians(45), F.DATUM_OUTER),
                         F.flange_setback(2 * MM, 3 * MM, math.radians(90), F.DATUM_OUTER))
+
+
+class LowFlangeTest(unittest.TestCase):
+    def test_flange_at_min_height_has_valid_overrun(self):
+        t, r = 2.5 * MM, 2.5 * MM
+        h = F.min_flange_height(t, r, math.pi / 2, F.DATUM_OUTER)
+        b = F.predict_flange_bend(t, r, math.pi / 2, 100 * MM, h, 0.44)
+        self.assertEqual(validate(b, recommended_params(b)), [])
 
 
 class PredictTest(unittest.TestCase):

@@ -131,8 +131,15 @@ def _predict(inputs):
     if errors:
         return [], errors
     lengths = [length for length, _ in picks]
-    return flange_ops.predict(lengths, picks[0][1], inputs.itemById('height').value,
-                              inputs.itemById('angle').value, _datum(inputs)), []
+    rule = picks[0][1]
+    height, angle, datum = (inputs.itemById('height').value, inputs.itemById('angle').value,
+                            _datum(inputs))
+    low = cf.min_flange_height(rule['thickness'], rule['bendRadius'], angle, datum)
+    if height < low - 1e-9:
+        return [], [f'Height: at least {wave_ui._fmt(low)} for a wave bend (the bend takes '
+                    f'{wave_ui._fmt(low - rule["thickness"])} of it, plus 1 T of flat '
+                    f'flange).']
+    return flange_ops.predict(lengths, rule, height, angle, datum), []
 
 
 def _refresh(inputs):
